@@ -1,0 +1,30 @@
+namespace bloodg2p_minimal
+
+pub fn main() fails { std.sys.IoError, bloodg2p.Error } {
+    provide { std.sys.Host } {
+        let engine = bloodg2p.Engine.new(bloodg2p.EngineConfig.default())
+        let request = bloodg2p.Request.new("cat ship! Grüße", "en-US")
+        request.policy.allow("de-DE")?
+        request.spans.push(bloodg2p.LanguageSpan {
+            span: bloodg2p.Span { start_byte: 10u64, end_byte: 17u64 }
+            language: "de-DE"
+        })
+        let result = engine.phonemize_prepared(request)?
+        let symbols = result.plain_symbols()
+        let encoded = bloodg2p.encode_kokoro_1_0(symbols, "ipa", false)?
+        let out = std.text.Builder.new()
+        out.push_str("IPA: ")
+        out.push_str(symbols)
+        out.push_str("\nKokoro symbols: ")
+        out.push_str(encoded.symbols)
+        out.push_str("\nKokoro IDs:")
+        for i in 0..encoded.ids.len() {
+            out.push_str(" ")
+            out.push_u64(encoded.ids[i])
+        }
+        out.push_str("\n")
+        let text = out.to_str()
+        let bytes = std.bytes.of_str(text)
+        std.sys.Stdio.write_out(bytes.view_of())?
+    }
+}

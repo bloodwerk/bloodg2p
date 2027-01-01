@@ -1,0 +1,216 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct KokoroProfile {
+    pub id: str
+    pub model: str
+    pub vocab_size: u64
+    pub pad_id: u64
+    pub source_alphabets: Vec<str>
+}
+
+pub fn kokoro_1_0_profile() -> KokoroProfile {
+    let alphabets: Vec<str> = Vec.new<str>()
+    alphabets.push("ipa")
+    alphabets.push("kokoro-ipa")
+    alphabets.push("kokoro-v1")
+    KokoroProfile {
+        id: "kokoro-1.0"
+        model: "Kokoro-82M-v1.0"
+        vocab_size: kokoro_v1_vocab_size()
+        pad_id: 0u64
+        source_alphabets: alphabets
+    }
+}
+
+fn is_combining_or_modifier(cp: u32) -> bool {
+    if cp >= 0x0300u32 && cp <= 0x036Fu32 { return true }
+    if cp >= 0x1AB0u32 && cp <= 0x1AFFu32 { return true }
+    if cp >= 0x1DC0u32 && cp <= 0x1DFFu32 { return true }
+    if cp >= 0x20D0u32 && cp <= 0x20FFu32 { return true }
+    if cp >= 0xFE20u32 && cp <= 0xFE2Fu32 { return true }
+    cp == 0x02B0u32 || cp == 0x02B7u32 || cp == 0x02B2u32 || cp == 0x02DEu32
+        || cp == 0x207Fu32 || cp == 0x02E0u32 || cp == 0x02E4u32 || cp == 0x02C0u32
+        || cp == 0x207Du32 || cp == 0x207Eu32
+}
+
+fn is_ipa_separator(cp: u32) -> bool {
+    cp == 46u32 || cp == 45u32 || cp == 47u32 || cp == 40u32 || cp == 41u32
+        || cp == 91u32 || cp == 93u32 || cp == 123u32 || cp == 125u32 || cp == 126u32
+        || cp == 0x203Fu32 || cp == 124u32 || cp == 32u32 || cp == 9u32 || cp == 10u32
+        || cp == 13u32
+}
+
+/// Port of KokoroG2P's English IPA-to-Kokoro folding. Unsupported symbols are
+/// not invented or normalized; they pass through to encoding, which reports them
+/// as dropped diagnostics.
+pub fn fold_ipa_to_kokoro(input: str, british: bool) -> str {
+    let result = input.clone()
+    result = result.replace("͡", "").replace("͜", "")
+    result = result.replace("tʃ", "ʧ").replace("dʒ", "ʤ")
+    result = result.replace("eɪ", "A").replace("aɪ", "I").replace("aʊ", "W")
+    result = result.replace("ɔɪ", "Y")
+    if british {
+        result = result.replace("oʊ", "Q").replace("əʊ", "Q")
+    } else {
+        result = result.replace("oʊ", "O").replace("əʊ", "O")
+    }
+    result = result.replace("ɝ", "ɜɹ").replace("ɚ", "əɹ")
+    result = result.replace("ɫ", "l").replace("ɻ", "ɹ").replace("ʍ", "w")
+    result = result.replace("g", "ɡ").replace("r", "ɹ")
+    result = result.replace("ɐ", "ə").replace("e", "ɛ").replace("a", "ɑ").replace("o", "ɔ")
+    if !british {
+        result = result.replace("ɒ", "ɑ").replace("ː", "")
+    }
+    let out = std.text.Builder.new()
+    let at = 0u64
+    while at < result.len() {
+        let decoded = std.text.decode_char(result, at)
+        let cp: u32 = decoded.c
+        if !is_ipa_separator(cp) && !is_combining_or_modifier(cp) {
+            let _ = out.push_scalar(cp)
+        }
+        at += decoded.len
+    }
+    out.to_str()
+}
+
+fn vocab_lookup(vocab: [(str, u64)], symbol: str) -> Option<u64> {
+    for i in 0..vocab.len() {
+        if vocab[i].0 == symbol {
+            return .Some(vocab[i].1)
+        }
+    }
+    .None
+}
+
+fn contains_symbol(symbols: [str], wanted: str) -> bool {
+    for i in 0..symbols.len() {
+        if symbols[i] == wanted { return true }
+    }
+    false
+}
+
+fn encode_kokoro_chars(folded: str, vocab: [(str, u64)], profile: str)
+    -> (str, Vec<u64>, Vec<str>, Vec<CodecDiagnostic>) {
+    let valid = std.text.Builder.new()
+    let ids: Vec<u64> = Vec.new<u64>()
+    let dropped: Vec<str> = Vec.new<str>()
+    let diagnostics: Vec<CodecDiagnostic> = Vec.new<CodecDiagnostic>()
+    let at = 0u64
+    while at < folded.len() {
+        let decoded = std.text.decode_char(folded, at)
+        let cp: u32 = decoded.c
+        let builder = std.text.Builder.new()
+        let _ = builder.push_scalar(cp)
+        let symbol = builder.to_str()
+        let found = vocab_lookup(vocab, symbol)
+        if found is .Some(id) {
+            if id != 0u64 {
+                ids.push(id)
+                valid.push_str(symbol)
+            }
+        } else {
+            if !contains_symbol(dropped.view_of(), symbol) {
+                dropped.push(symbol.clone())
+            }
+            diagnostics.push(CodecDiagnostic {
+                profile: profile.clone()
+                kind: "dropped_symbol".clone()
+                symbol: symbol.clone()
+                message: "symbol is not in the kokoro-1.0 vocabulary"
+            })
+        }
+        at += decoded.len
+    }
+    (valid.to_str(), ids, dropped, diagnostics)
+}
+
+fn sentence_frames(symbols: str, vocab: [(str, u64)]) -> Vec<EncodedSentence> {
+    let sentences: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    let current = std.text.Builder.new()
+    let at = 0u64
+    while at < symbols.len() {
+        let decoded = std.text.decode_char(symbols, at)
+        let cp: u32 = decoded.c
+        let _ = current.push_scalar(cp)
+        let boundary = cp == 46u32 || cp == 33u32 || cp == 63u32
+        if boundary {
+            let text = current.to_str()
+            let (_, ids, _, _) = encode_kokoro_chars(text, vocab, "kokoro-1.0")
+            sentences.push(EncodedSentence { text: text, ids })
+            current.clear()
+        }
+        at += decoded.len
+    }
+    if current.len() > 0u64 {
+        let text = current.to_str()
+        let (_, ids, _, _) = encode_kokoro_chars(text, vocab, "kokoro-1.0")
+        sentences.push(EncodedSentence { text: text, ids })
+    }
+    sentences
+}
+
+/// Encodes symbols with the pinned Kokoro v1.0 profile. Unknown symbols are
+/// excluded from IDs exactly like the reference encoder and are reported in
+/// diagnostics rather than disappearing silently.
+pub fn encode_kokoro_1_0(symbols: str, source_alphabet: str, british: bool)
+    -> EncodedResult fails { Error } {
+    let folded = if source_alphabet == "ipa" {
+        fold_ipa_to_kokoro(symbols, british)
+    } else if source_alphabet == "kokoro-ipa" || source_alphabet == "kokoro-v1" {
+        symbols.clone()
+    } else {
+        fail .UnsupportedAlphabet { alphabet: source_alphabet.clone() }
+    }
+    let vocab = kokoro_v1_vocab()
+    let encoded = encode_kokoro_chars(folded, vocab.view_of(), "kokoro-1.0")
+    let valid_symbols = encoded.0
+    let ids = encoded.1
+    let dropped = encoded.2
+    let diagnostics = encoded.3
+    let sentences = sentence_frames(valid_symbols, vocab.view_of())
+    EncodedResult {
+        profile: "kokoro-1.0"
+        symbols: valid_symbols
+        ids
+        sentences
+        dropped_symbols: dropped
+        diagnostics
+    }
+}
+
+/// End-to-end codec wrapper: flatten a linguistic Result and encode it with
+/// one explicit alphabet/profile. Mixed item alphabets are rejected rather
+/// than silently guessed.
+pub fn encode_result_kokoro(result: Result, british: bool) -> EncodedResult fails { Error } {
+    let builder = std.text.Builder.new()
+    let alphabet = if result.items.len() > 0u64 {
+        result.items[0].pronunciation.alphabet.clone()
+    } else {
+        "ipa".clone()
+    }
+    for i in 0..result.items.len() {
+        let item_alpha = result.items[i].pronunciation.alphabet
+        if item_alpha != alphabet {
+            fail .InvalidConfiguration { detail: "mixed item alphabets cannot share one codec pass" }
+        }
+        builder.push_str(result.items[i].pronunciation.symbols)
+    }
+    encode_kokoro_1_0(builder.to_str(), alphabet, british)?
+}
+
+pub fn decode_kokoro_ids(ids: [u64]) -> str {
+    let vocab = kokoro_v1_vocab()
+    let out = std.text.Builder.new()
+    for i in 0..ids.len() {
+        if ids[i] == 0u64 { continue }
+        for j in 0..vocab.len() {
+            if vocab[j].1 == ids[i] {
+                out.push_str(vocab[j].0)
+                break
+            }
+        }
+    }
+    out.to_str()
+}

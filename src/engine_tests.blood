@@ -1,0 +1,151 @@
+namespace bloodg2p
+
+fn engine_with_lexicon() -> Engine needs { std.sys.Fs } fails { Error } {
+    let reader = G2LexReader.open("tests/fixtures/g2lex/basic.g2lex")?
+    let layer = LexiconLayer.from_file("basic", "en-US", "ipa", reader, false)
+    let lex = LayeredLexicon.new()
+    lex.add(layer)
+    Engine.with_lexicon(EngineConfig.default(), lex)
+}
+
+test "prepared text keeps original text and literal tokens unchanged" {
+    let engine = Engine.new(EngineConfig.default())
+    let request = Request.new("  cat ship! ", "en-US")
+    let result = engine.phonemize_prepared(request)?
+    assert result.text == "  cat ship! "
+    assert result.plain_symbols() == "  kæt ʃɪp! "
+    assert result.items.len() == result.tokens.len()
+    assert result.unresolved_count() == 0u64
+    assert result.items[1].source == "rules:en"
+    assert result.tokens[1].text("  cat ship! ")? == "cat"
+}
+
+test "German default rules and mixed explicit language spans" {
+    let engine = Engine.new(EngineConfig.default())
+    let request = Request.new("hallo welt", "de-DE")
+    let result = engine.phonemize_prepared(request)?
+    assert result.plain_symbols() == "hallɔ vɛlt"
+    assert result.items[0].language == "de-DE"
+    assert result.items[0].source == "rules:de"
+
+    let mixed = Request.new("hello welt", "en-US")
+    mixed.policy.allow("de-DE")?
+    mixed.spans.push(LanguageSpan {
+        span: Span { start_byte: 6u64, end_byte: 10u64 }
+        language: "de-DE"
+    })
+    let mixed_result = engine.phonemize_prepared(mixed)?
+    assert mixed_result.items[0].language == "en-US"
+    assert mixed_result.items[2].language == "de-DE"
+    assert mixed_result.items[2].pronunciation.symbols == "vɛlt"
+    assert mixed_result.items[2].source == "rules:de"
+}
+
+test "lexicon-backed output is distinguished from native rules" {
+    provide { std.sys.Host } {
+        let engine = engine_with_lexicon()?
+        let request = Request.new("live", "en-US")
+        let result = engine.phonemize_prepared(request)?
+        assert result.items[0].source == "lexicon"
+        assert result.items[0].pronunciation.symbols == "lˈIv"
+        assert result.items[0].pronunciation.source == "lexicon"
+        let rules = Engine.new(EngineConfig.default())
+        let cat_request = Request.new("cat", "en-US")
+        let cat_result = rules.phonemize_prepared(cat_request)?
+        assert cat_result.items[0].source == "rules:en"
+        assert cat_result.items[0].pronunciation.source == "rules:en"
+    }
+}
+
+test "lexicon explicit null and membership stop resolution and never fall through" {
+    provide { std.sys.Host } {
+        let engine = engine_with_lexicon()?
+        let nulled = Request.new("AA", "en-US")
+        nulled.tag = "NOUN"
+        let result = engine.phonemize_prepared(nulled)?
+        assert result.items[0].status == .ExplicitNull
+        assert result.items[0].pronunciation.symbols == ""
+        assert result.items[0].source == "lexicon"
+        assert result.unresolved_count() == 1u64
+
+        let membership = Request.new("word", "en-US")
+        let member_result = engine.phonemize_prepared(membership)?
+        assert member_result.items[0].status == .MembershipOnly
+        assert member_result.items[0].pronunciation.symbols == ""
+    }
+}
+
+test "explicit token overrides, annotations and sub-token rejection" {
+    let engine = Engine.new(EngineConfig.default())
+    let request = Request.new("cat dog", "en-US")
+    request.overrides.push(SpanOverride {
+        span: Span { start_byte: 4u64, end_byte: 7u64 }
+        symbols: "wˈʌf"
+        alphabet: "ipa"
+    })
+    request.annotations.push(SpanAnnotation {
+        span: Span { start_byte: 0u64, end_byte: 3u64 }
+        key: "stress"
+        value: "primary"
+    })
+    let result = engine.phonemize_prepared(request)?
+    assert result.items[2].source == "override"
+    assert result.items[2].pronunciation.symbols == "wˈʌf"
+    assert result.items[0].token.annotations.len() == 1u64
+    assert result.items[0].token.annotations[0].key == "stress"
+
+    let bad = Request.new("cat dog", "en-US")
+    bad.overrides.push(SpanOverride {
+        span: Span { start_byte: 0u64, end_byte: 2u64 }
+        symbols: "x"
+        alphabet: "ipa"
+    })
+    let rejected = try {
+        let _ = engine.phonemize_prepared(bad)?
+        false
+    } catch {
+        Error.InvalidSpan { start, end } => start == 0u64 && end == 2u64
+        _ => false
+    }
+    assert rejected
+}
+
+test "unresolved words produce diagnostics and strict mode errors" {
+    let engine = Engine.new(EngineConfig.default())
+    let request = Request.new("123", "en-US")
+    let result = engine.phonemize_prepared(request)?
+    assert result.unresolved_count() == 1u64
+    assert result.diagnostics.len() == 1u64
+    assert result.diagnostics[0].code == "unresolved_pronunciation"
+    assert result.diagnostics[0].span.start_byte == 0u64
+
+    let strict_engine = Engine.new(EngineConfig { strict_unresolved: true })
+    let strict_request = Request.new("123", "en-US")
+    let failed = try {
+        let _ = strict_engine.phonemize_prepared(strict_request)?
+        false
+    } catch {
+        Error.UnresolvedPronunciation { word } => word == "123"
+        _ => false
+    }
+    assert failed
+}
+
+test "opt-in automatic routing is bounded by the hard allowlist" {
+    let policy = RoutePolicy.new("en-US")
+    policy.allow("de-DE")?
+    policy.enable_auto(true)
+    let request = Request.new("schön", "en-US")
+    request.policy = policy
+    let engine = Engine.new(EngineConfig.default())
+    let result = engine.phonemize_prepared(request)?
+    assert result.items[0].language == "de-DE"
+    assert result.items[0].pronunciation.symbols == "ʃøːn"
+
+    let no_auto = Request.new("schön", "en-US")
+    no_auto.policy.allow("de-DE")?
+    let engine2 = Engine.new(EngineConfig.default())
+    let result2 = engine2.phonemize_prepared(no_auto)?
+    assert result2.items[0].language == "en-US"
+    assert result2.unresolved_count() == 1u64
+}

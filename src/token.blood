@@ -1,0 +1,172 @@
+namespace bloodg2p
+
+@derive(Copy, Eq, Show)
+pub enum TokenKind {
+    Word
+    Whitespace
+    Punctuation
+    Other
+}
+
+@derive(Eq, Show)
+pub struct Annotation {
+    pub key: str
+    pub value: str
+}
+
+@derive(Eq, Show)
+pub struct Token {
+    pub span: Span
+    pub kind: TokenKind
+    pub language: str
+    pub annotations: Vec<Annotation>
+}
+
+pub fn Token.text(token: Token, source: str) -> str fails { Error } {
+    slice_span(source, token.span)?
+}
+
+fn is_ascii_letter(c: u32) -> bool {
+    (c >= 65u32 && c <= 90u32) || (c >= 97u32 && c <= 122u32)
+}
+
+fn is_ascii_digit(c: u32) -> bool {
+    c >= 48u32 && c <= 57u32
+}
+
+fn is_whitespace(c: u32) -> bool {
+    c == 32u32 || c == 9u32 || c == 10u32 || c == 13u32 || c == 11u32 || c == 12u32
+        || c == 160u32 || c == 0x2028u32 || c == 0x2029u32 || (c >= 0x2000u32 && c <= 0x200Au32)
+        || c == 0x3000u32
+}
+
+fn is_combining(c: u32) -> bool {
+    (c >= 0x0300u32 && c <= 0x036Fu32) || (c >= 0x1AB0u32 && c <= 0x1AFFu32)
+        || (c >= 0x1DC0u32 && c <= 0x1DFFu32) || (c >= 0x20D0u32 && c <= 0x20FFu32)
+        || (c >= 0xFE20u32 && c <= 0xFE2Fu32)
+}
+
+fn is_connector(c: u32) -> bool {
+    c == 39u32 || c == 0x2019u32 || c == 45u32 || c == 0x2010u32 || c == 0x2011u32
+}
+
+fn is_punctuation(c: u32) -> bool {
+    (c >= 33u32 && c <= 47u32) || (c >= 58u32 && c <= 64u32) || (c >= 91u32 && c <= 96u32)
+        || (c >= 123u32 && c <= 126u32)
+        || (c >= 0x2000u32 && c <= 0x206Fu32) || (c >= 0x3001u32 && c <= 0x303Fu32)
+        || (c >= 0xFF01u32 && c <= 0xFF0Fu32)
+}
+
+fn is_word_core(c: u32) -> bool {
+    is_ascii_letter(c) || is_ascii_digit(c) || is_combining(c)
+        || (c >= 0x00C0u32 && c <= 0x02AFu32)
+        || (c >= 0x0370u32 && c <= 0x052Fu32)
+        || (c >= 0x0530u32 && c <= 0x1CFFu32)
+        || (c >= 0x3040u32 && c <= 0x30FFu32)
+        || (c >= 0x3400u32 && c <= 0x9FFFu32)
+        || (c >= 0xAC00u32 && c <= 0xD7AFu32)
+        || (c >= 0x1100u32 && c <= 0x11FFu32)
+        || (c >= 0x1E00u32 && c <= 0x1EFFu32)
+        || (c >= 0x30A0u32 && c <= 0x30FFu32)
+}
+
+fn glyph_kind(c: u32) -> TokenKind {
+    if is_whitespace(c) { return .Whitespace }
+    if is_word_core(c) || is_connector(c) { return .Word }
+    if is_punctuation(c) { return .Punctuation }
+    .Other
+}
+
+fn next_scalar(text: str, at: u64) -> (u32, u64) {
+    let decoded = std.text.decode_char(text, at)
+    let value: u32 = decoded.c
+    (value, at + decoded.len)
+}
+
+/// Deterministic, lossless tokenization retaining punctuation and whitespace.
+/// Apostrophes/hyphens remain inside words only when flanked by word scalars.
+pub fn tokenize(text: str) -> Vec<Token> fails { Error } {
+    let output: Vec<Token> = Vec.new<Token>()
+    let length = text.len()
+    let at: u64 = 0
+    while at < length {
+        let start = at
+        let (first, after_first) = next_scalar(text, at)
+        at = after_first
+        let kind = glyph_kind(first)
+        if kind == .Word {
+            while at < length {
+                let (current, after) = next_scalar(text, at)
+                if is_word_core(current) || is_combining(current) {
+                    at = after
+                } else if is_connector(current) && after < length {
+                    let (next_value, _) = next_scalar(text, after)
+                    if is_word_core(next_value) {
+                        at = after
+                    } else {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
+        } else if kind == .Whitespace {
+            while at < length {
+                let (current, after) = next_scalar(text, at)
+                if current != first && glyph_kind(current) == .Whitespace {
+                    at = after
+                } else if current == first {
+                    at = after
+                } else {
+                    break
+                }
+            }
+        } else if kind == .Punctuation {
+            while at < length {
+                let (current, after) = next_scalar(text, at)
+                if current != first && glyph_kind(current) == .Punctuation {
+                    at = after
+                } else if current == first {
+                    at = after
+                } else {
+                    break
+                }
+            }
+        } else {
+            while at < length {
+                let (current, after) = next_scalar(text, at)
+                if current != first && glyph_kind(current) == .Other {
+                    at = after
+                } else if current == first {
+                    at = after
+                } else {
+                    break
+                }
+            }
+        }
+        let tok = Token {
+            span: Span { start_byte: start, end_byte: at }
+            kind
+            language: ""
+            annotations: Vec.new<Annotation>()
+        }
+        output.push(tok)
+    }
+    output
+}
+
+/// Builds a lossless token stream from unchecked bytes after UTF-8 validation.
+pub fn tokenize_bytes(bytes: [u8]) -> Vec<Token> fails { Error } {
+    validate_utf8_bytes(bytes)?
+    tokenize(text_from_utf8(bytes)?)?
+}
+
+/// Reconstructs source text from spans, checking each slice on the way.
+pub fn reconstruct_tokens(source: str, tokens: [Token]) -> str fails { Error } {
+    let out = std.text.Builder.new()
+    for i in 0..tokens.len() {
+        validate_span(source, tokens[i].span)?
+        out.push_str(source[tokens[i].span.start_byte..tokens[i].span.end_byte])
+    }
+    out.to_str()
+}

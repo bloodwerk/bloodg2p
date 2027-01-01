@@ -1,0 +1,41 @@
+# Pinned local reference checkouts under ../../wandler.
+# All eight references are Apache-2.0; see THIRD_PARTY_NOTICES.md.
+[kokorog2p]
+url = "https://github.com/buchwandler/kokorog2p"
+commit = "2eea9732903f9bbd06720b3524dd27ed016da70c"
+license = "Apache-2.0"
+
+[g2lex]
+url = "https://github.com/buchwandler/g2lex"
+commit = "e80952dcc35c8fd96414f89c9611beb3a0921a90"
+license = "Apache-2.0"
+
+[lexphon]
+url = "https://github.com/buchwandler/lexphon"
+commit = "1e9cbb1588e11a35db0c236551f5b889c49ba217"
+license = "Apache-2.0"
+
+[kitteng2p]
+url = "https://github.com/buchwandler/kitteng2p"
+commit = "a4ded3de729af118d6ff6026d5c0684e793917e2"
+license = "Apache-2.0"
+
+[piperg2p]
+url = "https://github.com/buchwandler/piperg2p"
+commit = "15c13b7a2fe395e2bf6e1c6171b5dc9631fe90ec"
+license = "Apache-2.0"
+
+[inflectg2p]
+url = "https://github.com/buchwandler/inflectg2p"
+commit = "f61cb4209eaab5257e4de489162e57e428734fb1"
+license = "Apache-2.0"
+
+[g2lex-data]
+url = "https://github.com/buchwandler/g2lex-data"
+commit = "cb367ee11f0c47334de59ade6f722c27d7c71285"
+license = "Apache-2.0"
+
+[espeakng-runtime]
+url = "https://github.com/buchwandler/espeakng-runtime"
+commit = "96be60546cda1983e4ff0e4672c1ef88241a85fc"
+license = "Apache-2.0"

@@ -1,0 +1,257 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct CapiOutcome {
+    pub status: i32
+    pub symbols: str
+    pub json: str
+    pub message: str
+}
+
+pub struct CapiEngine {
+    pub engine: Engine
+    pub default_language: str
+    pub last_error: i32
+    pub last_message: str
+}
+
+const CAPI_OK: i32 = 0i32
+const CAPI_INVALID_HANDLE: i32 = -1i32
+const CAPI_BUFFER_TOO_SMALL: i32 = -2i32
+const CAPI_UNKNOWN: i32 = -3i32
+
+fn error_status(error: Error) -> i32 {
+    match error {
+        Error.InvalidUtf8 { .. } => 1i32
+        Error.InvalidSpan { .. } => 2i32
+        Error.InvalidConfiguration { .. } => 3i32
+        Error.MissingAsset { .. } => 4i32
+        Error.CorruptAsset { .. } => 5i32
+        Error.UnsupportedLanguage { .. } => 6i32
+        Error.UnsupportedAlphabet { .. } => 7i32
+        Error.UnsupportedSymbol { .. } => 8i32
+        Error.UnavailableBackend { .. } => 9i32
+        Error.UnresolvedPronunciation { .. } => 10i32
+        Error.ResourceLimit { .. } => 11i32
+        Error.Io { .. } => 12i32
+    }
+}
+
+pub fn capi_error_status(error: Error) -> i32 {
+    error_status(error)
+}
+
+fn json_escape(mut builder: std.text.Builder, text: str) {
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let cp: u32 = decoded.c
+        if cp == 34u32 {
+            builder.push_str("\\\"")
+        } else if cp == 92u32 {
+            builder.push_str("\\\\")
+        } else if cp == 10u32 {
+            builder.push_str("\\n")
+        } else if cp == 13u32 {
+            builder.push_str("\\r")
+        } else if cp == 9u32 {
+            builder.push_str("\\t")
+        } else {
+            let _ = builder.push_scalar(cp)
+        }
+        at += decoded.len
+    }
+}
+
+fn token_kind_name(kind: TokenKind) -> str {
+    match kind {
+        TokenKind.Word => "Word"
+        TokenKind.Whitespace => "Whitespace"
+        TokenKind.Punctuation => "Punctuation"
+        TokenKind.Other => "Other"
+    }
+}
+
+fn resolution_status_name(status: ResolutionStatus) -> str {
+    match status {
+        ResolutionStatus.Found => "Found"
+        ResolutionStatus.MembershipOnly => "MembershipOnly"
+        ResolutionStatus.ExplicitNull => "ExplicitNull"
+        ResolutionStatus.NoSelector => "NoSelector"
+        ResolutionStatus.Missing => "Missing"
+    }
+}
+
+fn result_to_json(result: Result, source: str) -> str {
+    let b = std.text.Builder.new()
+    b.push_str("{\"text\":\"")
+    json_escape(mut b, source)
+    b.push_str("\",\"symbols\":\"")
+    json_escape(mut b, result.plain_symbols())
+    b.push_str("\",\"tokens\":[")
+    for i in 0..result.items.len() {
+        if i > 0u64 { b.push_str(",") }
+        let item = result.items[i]
+        let text = slice_span(source, item.token.span) ?? ""
+        b.push_str("{\"start_byte\":")
+        b.push_u64(item.token.span.start_byte)
+        b.push_str(",\"end_byte\":")
+        b.push_u64(item.token.span.end_byte)
+        b.push_str(",\"text\":\"")
+        json_escape(mut b, text)
+        b.push_str("\",\"kind\":\"")
+        b.push_str(token_kind_name(item.token.kind))
+        b.push_str("\",\"language\":\"")
+        json_escape(mut b, item.language)
+        b.push_str("\",\"status\":\"")
+        b.push_str(resolution_status_name(item.status))
+        b.push_str("\",\"source\":\"")
+        json_escape(mut b, item.source)
+        b.push_str("\",\"symbols\":\"")
+        json_escape(mut b, item.pronunciation.symbols)
+        b.push_str("\"}")
+    }
+    b.push_str("],\"diagnostics\":[")
+    for i in 0..result.diagnostics.len() {
+        if i > 0u64 { b.push_str(",") }
+        let d = result.diagnostics[i]
+        b.push_str("{\"code\":\"")
+        json_escape(mut b, d.code)
+        b.push_str("\",\"message\":\"")
+        json_escape(mut b, d.message)
+        b.push_str("\",\"start_byte\":")
+        b.push_u64(d.span.start_byte)
+        b.push_str(",\"end_byte\":")
+        b.push_u64(d.span.end_byte)
+        b.push_str("}")
+    }
+    b.push_str("]}")
+    b.to_str()
+}
+
+@export("bg2p_abi_version")
+pub fn bg2p_abi_version() -> u32 {
+    1u32
+}
+
+@export("bg2p_engine_new")
+pub fn bg2p_engine_new(default_language: [u8]) -> u64 {
+    let language = text_from_utf8(default_language) catch {
+        _ => return 0u64
+    }
+    if !is_supported_language(language) {
+        return 0u64
+    }
+    let config = EngineConfig.default()
+    let engine = Engine.new(config)
+    let state = CapiEngine {
+        engine
+        default_language: language.clone()
+        last_error: 0i32
+        last_message: ""
+    }
+    let boxed = std.hot.try_box_new<CapiEngine>(state)
+    match boxed {
+        .Ok(handle) => handle
+        .Err(_state) => 0u64
+    }
+}
+
+@export("bg2p_engine_free")
+pub fn bg2p_engine_free(handle: u64) -> i32 {
+    if std.hot.try_box_drop<CapiEngine>(handle) {
+        CAPI_OK
+    } else {
+        CAPI_INVALID_HANDLE
+    }
+}
+
+fn evaluate(handle: u64, text: [u8]) -> Option<CapiOutcome> {
+    std.hot.try_with_box_mut<CapiEngine, CapiOutcome>(handle, {
+        mut state => {
+            let source = text_from_utf8(text) catch {
+                e => {
+                    let code = error_status(e)
+                    state.last_error = code
+                    state.last_message = e.message()
+                    return CapiOutcome { status: code, symbols: "", json: "", message: e.message() }
+                }
+            }
+            let request = Request.new(source.clone(), state.default_language.clone())
+            let result = try {
+                state.engine.phonemize_prepared(request)?
+            } catch {
+                e => {
+                    let code = error_status(e)
+                    state.last_error = code
+                    state.last_message = e.message()
+                    return CapiOutcome { status: code, symbols: "", json: "", message: e.message() }
+                }
+            }
+            state.last_error = 0i32
+            state.last_message = ""
+            let json = result_to_json(result, source)
+            let symbols = result.plain_symbols()
+            CapiOutcome { status: CAPI_OK, symbols, json, message: "".clone() }
+        }
+    })
+}
+
+fn write_output(mut out: [u8], text: str, mut out_len: u64) -> i32 {
+    let bytes = std.bytes.of_str(text)
+    out_len = bytes.len()
+    if bytes.len() > out.len() {
+        return CAPI_BUFFER_TOO_SMALL
+    }
+    for i in 0..bytes.len() {
+        out[i] = bytes[i]
+    }
+    CAPI_OK
+}
+
+@export("bg2p_phonemize")
+pub fn bg2p_phonemize(handle: u64, text: [u8], mut out: [u8], mut out_len: u64) -> i32 {
+    let maybe = evaluate(handle, text)
+    if maybe is .None {
+        out_len = 0u64
+        return CAPI_INVALID_HANDLE
+    }
+    let outcome = maybe.unwrap_or(CapiOutcome { status: CAPI_UNKNOWN, symbols: "", json: "", message: "" })
+    if outcome.status != CAPI_OK {
+        out_len = 0u64
+        return outcome.status
+    }
+    write_output(mut out, outcome.symbols, mut out_len)
+}
+
+@export("bg2p_analyze_json")
+pub fn bg2p_analyze_json(handle: u64, text: [u8], mut out: [u8], mut out_len: u64) -> i32 {
+    let maybe = evaluate(handle, text)
+    if maybe is .None {
+        out_len = 0u64
+        return CAPI_INVALID_HANDLE
+    }
+    let outcome = maybe.unwrap_or(CapiOutcome { status: CAPI_UNKNOWN, symbols: "", json: "", message: "" })
+    if outcome.status != CAPI_OK {
+        out_len = 0u64
+        return outcome.status
+    }
+    write_output(mut out, outcome.json, mut out_len)
+}
+
+@export("bg2p_last_error_message")
+pub fn bg2p_last_error_message(handle: u64, mut out: [u8], mut out_len: u64) -> i32 {
+    let maybe = std.hot.try_with_box<CapiEngine, (i32, str)>(handle, {
+        state => (state.last_error, state.last_message.clone())
+    })
+    if maybe is .None {
+        out_len = 0u64
+        return CAPI_INVALID_HANDLE
+    }
+    let pair = maybe.unwrap_or((CAPI_UNKNOWN, ""))
+    let write_status = write_output(mut out, pair.1, mut out_len)
+    if write_status != CAPI_OK {
+        return write_status
+    }
+    if pair.0 == 0i32 { CAPI_OK } else { pair.0 }
+}

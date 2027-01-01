@@ -1,0 +1,824 @@
+namespace bloodg2p
+
+/// Resource limits for opening and reading binary lexicons.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    pub max_file_bytes: u64 = 67108864u64
+    pub max_block_bytes: u64 = 67108864u64
+    pub max_decompressed_bytes: u64 = 67108864u64
+    pub max_sections: u64 = 64u64
+    pub max_cache_blocks: u64 = 1u64
+}
+
+pub fn Limits.default() -> Limits {
+    Limits {}
+}
+
+/// Typed G2Lex v1 value model. Missing is distinct from null, empty scalar,
+/// membership-only and tagged values.
+@derive(Eq, Show)
+pub enum SelectorValue {
+    Null
+    Text { value: str }
+    List { items: Vec<str> }
+}
+
+@derive(Eq, Show)
+pub struct TaggedSelector {
+    pub tag: str
+    pub selector: SelectorValue
+}
+
+@derive(Eq, Show)
+pub enum LexiconValue {
+    WordOnly
+    Null
+    Scalar { text: str }
+    Variants { items: Vec<str> }
+    Tagged { entries: Vec<TaggedSelector> }
+}
+
+@derive(Copy)
+struct Section {
+    offset: u64
+    size: u64
+    alignment: u64
+}
+
+@derive(Copy)
+struct KeyIndex {
+    block_entries: u64
+    key_count: u64
+    block_count: u64
+    table_offset: u64
+    body_offset: u64
+    body_end: u64
+}
+
+@derive(Copy)
+struct RecordBlock {
+    offset: u64
+    stored_size: u64
+    raw_size: u64
+    record_count: u64
+    crc: u32
+}
+
+@derive(Copy, Eq)
+enum RecordCodec {
+    None
+    Zlib
+}
+
+/// Bounded-cache reader over one validated G2Lex v1 asset.
+pub struct G2LexReader {
+    data: Vec<u8>
+    keys: KeyIndex
+    record_block_entries: u64
+    blocks: Vec<RecordBlock>
+    tags: Vec<str>
+    codec: RecordCodec
+    manifest_format: str
+    manifest_schema: u64
+    entry_count: u64
+    limits: Limits
+    cache_valid: bool
+    cache_block: u64
+    cache_values: Vec<LexiconValue>
+    cache_misses: u64
+    cache_hits: u64
+}
+
+@overflow(wrap)
+fn read_u16_be(data: [u8], at: u64) -> u64 {
+    (data[at].to_u64() << 8u64) | data[at + 1u64].to_u64()
+}
+
+@overflow(wrap)
+fn read_u32_be(data: [u8], at: u64) -> u64 {
+    (data[at].to_u64() << 24u64) | (data[at + 1u64].to_u64() << 16u64)
+        | (data[at + 2u64].to_u64() << 8u64) | data[at + 3u64].to_u64()
+}
+
+@overflow(wrap)
+fn read_u64_be(data: [u8], at: u64) -> u64 {
+    (read_u32_be(data, at) << 32u64) | read_u32_be(data, at + 4u64)
+}
+
+fn add_checked(a: u64, b: u64, detail: str) -> u64 fails { Error } {
+    if a > std.u64.MAX - b {
+        fail .ResourceLimit { detail: detail.clone() }
+    }
+    a + b
+}
+
+fn mul_checked(a: u64, b: u64, detail: str) -> u64 fails { Error } {
+    if a != 0u64 && b > std.u64.MAX / a {
+        fail .ResourceLimit { detail: detail.clone() }
+    }
+    a * b
+}
+
+fn require_range(total: u64, start: u64, length: u64, detail: str) fails { Error } {
+    if start > total || length > total - start {
+        fail .CorruptAsset { detail: detail.clone() }
+    }
+}
+
+fn bytes_match(data: [u8], at: u64, expected: str) -> bool {
+    let want = std.bytes.of_str(expected)
+    if at > data.len() || want.len() > data.len() - at {
+        return false
+    }
+    for i in 0..want.len() {
+        if data[at + i] != want[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn sha256_matches(data: [u8], at: u64, digest: [u8], want: u64) -> bool {
+    if at > data.len() || 32u64 > data.len() - at || want != 32u64 {
+        return false
+    }
+    for i in 0..32u64 {
+        if data[at + i] != digest[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn slice_bytes(data: [u8], start: u64, length: u64, detail: str) -> [u8] fails { Error } {
+    require_range(data.len(), start, length, detail)?
+    data[start..start + length]
+}
+
+fn read_text_at(data: [u8], at: u64, end: u64) -> (str, u64) fails { Error } {
+    let (length, position) = read_varint(data, at, end)?
+    let stop = add_checked(position, length, "record string length overflow")?
+    if stop > end {
+        fail .CorruptAsset { detail: "truncated record string" }
+    }
+    let text = text_from_utf8(data[position..stop]) catch {
+        e => fail .CorruptAsset { detail: e.message() }
+    }
+    (text, stop)
+}
+
+fn read_varint(data: [u8], at: u64, end: u64) -> (u64, u64) fails { Error } {
+    let value: u64 = 0u64
+    let shift: u64 = 0u64
+    let position = at
+    while position < end && shift <= 63u64 {
+        let byte = data[position].to_u64()
+        position += 1u64
+        if shift == 63u64 && byte > 1u64 {
+            fail .CorruptAsset { detail: "invalid record varint" }
+        }
+        value |= (byte & 0x7Fu64) << shift
+        if (byte & 0x80u64) == 0u64 {
+            return (value, position)
+        }
+        shift += 7u64
+    }
+    fail .CorruptAsset { detail: "truncated record varint" }
+}
+
+fn json_text(bytes: [u8], key: str) -> str fails { Error } {
+    let cursor = std.json.Cursor.new(bytes)
+    let value = cursor.field(key).as_str() catch {
+        _ => fail .CorruptAsset { detail: "invalid G2Lex manifest JSON" }
+    }
+    value.clone()
+}
+
+fn json_u64(bytes: [u8], key: str) -> u64 fails { Error } {
+    let cursor = std.json.Cursor.new(bytes)
+    let value = cursor.field(key).as_u64() catch {
+        _ => fail .CorruptAsset { detail: "invalid G2Lex manifest JSON" }
+    }
+    value
+}
+
+fn parse_section_map(data: [u8], toc_offset: u64, section_count: u64,
+    limits: Limits) -> (Map<str, Section>, Vec<(u64, u64)>) fails { Error } {
+    if section_count > limits.max_sections {
+        fail .ResourceLimit { detail: "section count exceeds limit" }
+    }
+    require_range(data.len(), toc_offset, 4u64, "truncated G2Lex TOC")?
+    let count = read_u32_be(data, toc_offset)
+    if count != section_count {
+        fail .CorruptAsset { detail: "G2Lex section count mismatch" }
+    }
+    let sections: Map<str, Section> = Map.new<str, Section>()
+    let ranges: Vec<(u64, u64)> = Vec.new<(u64, u64)>()
+    let position = toc_offset + 4u64
+    for _ in 0..section_count {
+        require_range(data.len(), position, 2u64, "truncated G2Lex TOC entry")?
+        let name_length = read_u16_be(data, position)
+        let name_start = position + 2u64
+        let name_end = add_checked(name_start, name_length, "TOC name overflow")?
+        let entry_end = add_checked(name_end, 64u64, "TOC entry overflow")?
+        if entry_end > data.len() {
+            fail .CorruptAsset { detail: "truncated G2Lex TOC entry" }
+        }
+        if name_length == 0u64 {
+            fail .CorruptAsset { detail: "empty G2Lex section name" }
+        }
+        let name = text_from_utf8(data[name_start..name_end]) catch {
+            e => fail .CorruptAsset { detail: e.message() }
+        }
+        if sections.contains(name) {
+            fail .CorruptAsset { detail: "duplicate G2Lex section name" }
+        }
+        let offset = read_u64_be(data, name_end)
+        let stored_size = read_u64_be(data, name_end + 8u64)
+        let raw_size = read_u64_be(data, name_end + 16u64)
+        let alignment = read_u32_be(data, name_end + 24u64)
+        let codec = data[name_end + 28u64].to_u64()
+        let digest_at = name_end + 32u64
+        if codec != 0u64 || alignment == 0u64 {
+            fail .CorruptAsset { detail: "unsupported G2Lex section descriptor" }
+        }
+        if raw_size != stored_size {
+            fail .CorruptAsset { detail: "G2Lex section size mismatch" }
+        }
+        if offset < 36u64 || offset % alignment != 0u64 {
+            fail .CorruptAsset { detail: "G2Lex section offset invalid" }
+        }
+        let section_end = add_checked(offset, stored_size, "G2Lex section overflow")?
+        if section_end > toc_offset {
+            fail .CorruptAsset { detail: "G2Lex section outside payload" }
+        }
+        require_range(data.len(), offset, stored_size, "G2Lex section outside file")?
+        let digest = std.crypto.sha256(data[offset..section_end])
+        if !sha256_matches(data, digest_at, digest, 32u64) {
+            fail .CorruptAsset { detail: "G2Lex section hash mismatch" }
+        }
+        sections.insert(name, Section { offset, size: stored_size, alignment })
+        ranges.push((offset, section_end))
+        position = entry_end
+    }
+    for i in 0..ranges.len() {
+        for j in 0..ranges.len() {
+            if i == j { continue }
+            let left = ranges[i]
+            let right = ranges[j]
+            if left.0 < right.1 && right.0 < left.1 {
+                fail .CorruptAsset { detail: "overlapping G2Lex sections" }
+            }
+        }
+    }
+    (sections, ranges)
+}
+
+fn parse_key_index(data: [u8], section: Section, limits: Limits) -> KeyIndex fails { Error } {
+    let start = section.offset
+    let end = add_checked(start, section.size, "key-index overflow")?
+    if section.size < 16u64 {
+        fail .CorruptAsset { detail: "truncated front-coded key index" }
+    }
+    if !bytes_match(data, start, "FCI1") {
+        fail .CorruptAsset { detail: "invalid front-coded key index" }
+    }
+    let block_entries = read_u32_be(data, start + 4u64)
+    let key_count = read_u32_be(data, start + 8u64)
+    let block_count = read_u32_be(data, start + 12u64)
+    if block_entries == 0u64 {
+        fail .CorruptAsset { detail: "invalid front-coded key block size" }
+    }
+    let expected_blocks = if key_count == 0u64 { 0u64 } else { (key_count + block_entries - 1u64) / block_entries }
+    if block_count != expected_blocks {
+        fail .CorruptAsset { detail: "invalid front-coded key index header" }
+    }
+    let table_offset = start + 16u64
+    let table_size = mul_checked(block_count + 1u64, 4u64, "key offset table overflow")?
+    let body_offset = add_checked(table_offset, table_size, "key index offset overflow")?
+    if body_offset > end {
+        fail .CorruptAsset { detail: "truncated front-coded key-index offsets" }
+    }
+    let previous: u64 = 0u64
+    for index in 0..=block_count {
+        let at = add_checked(table_offset, index * 4u64, "key offset overflow")?
+        let offset = read_u32_be(data, at)
+        if offset < previous || body_offset + offset > end {
+            fail .CorruptAsset { detail: "invalid front-coded key-index offset" }
+        }
+        previous = offset
+    }
+    KeyIndex {
+        block_entries
+        key_count
+        block_count
+        table_offset
+        body_offset
+        body_end: end
+    }
+}
+
+fn key_offset(keys: KeyIndex, data: [u8], block: u64) -> (u64, u64) fails { Error } {
+    if block >= keys.block_count {
+        fail .CorruptAsset { detail: "key block out of range" }
+    }
+    let start_off = read_u32_be(data, keys.table_offset + block * 4u64)
+    let end_off = read_u32_be(data, keys.table_offset + (block + 1u64) * 4u64)
+    let start = add_checked(keys.body_offset, start_off, "key block overflow")?
+    let end = add_checked(keys.body_offset, end_off, "key block overflow")?
+    if end > keys.body_end || start > end {
+        fail .CorruptAsset { detail: "invalid front-coded key block" }
+    }
+    (start, end)
+}
+
+fn decode_key_block(keys: KeyIndex, data: [u8], block: u64) -> Vec<str> fails { Error } {
+    let (start, end) = key_offset(keys, data, block)?
+    let output: Vec<str> = Vec.new<str>()
+    let at = start
+    let previous = std.bytes.Bytes.new()
+    let first_ordinal = block * keys.block_entries
+    let count = if keys.key_count - first_ordinal < keys.block_entries {
+        keys.key_count - first_ordinal
+    } else {
+        keys.block_entries
+    }
+    for _ in 0..count {
+        let (prefix, after_prefix) = read_varint(data, at, end)?
+        let (suffix_length, after_len) = read_varint(data, after_prefix, end)?
+        let suffix_end = add_checked(after_len, suffix_length, "key suffix overflow")?
+        if prefix > previous.len() || suffix_end > end {
+            fail .CorruptAsset { detail: "truncated front-coded key" }
+        }
+        let encoded = std.bytes.Bytes.with_capacity(prefix + suffix_length)
+        let prev_view = previous.view_of()
+        for i in 0..prefix {
+            encoded.push_byte(prev_view[i])
+        }
+        for i in 0..suffix_length {
+            encoded.push_byte(data[after_len + i])
+        }
+        let key = text_from_utf8(encoded.view_of()) catch {
+            e => fail .CorruptAsset { detail: e.message() }
+        }
+        output.push(key)
+        previous = encoded
+        at = suffix_end
+    }
+    if at != end {
+        fail .CorruptAsset { detail: "trailing bytes in front-coded key block" }
+    }
+    output
+}
+
+fn key_find(keys: KeyIndex, data: [u8], key: str) -> Option<u64> fails { Error } {
+    if keys.key_count == 0u64 {
+        return .None
+    }
+    let low: u64 = 0u64
+    let high: u64 = keys.block_count
+    while low < high {
+        let middle = (low + high) / 2u64
+        let block = decode_key_block(keys, data, middle)?
+        let first = block[0]
+        if first <= key {
+            low = middle + 1u64
+        } else {
+            high = middle
+        }
+    }
+    let block_index = if low == 0u64 { 0u64 } else { low - 1u64 }
+    let block = decode_key_block(keys, data, block_index)?
+    let first_ordinal = block_index * keys.block_entries
+    for i in 0..block.len() {
+        if block[i] == key {
+            return .Some(first_ordinal + i)
+        }
+        if block[i] > key {
+            return .None
+        }
+    }
+    .None
+}
+
+fn key_at(keys: KeyIndex, data: [u8], ordinal: u64) -> str fails { Error } {
+    if ordinal >= keys.key_count {
+        fail .CorruptAsset { detail: "key ordinal out of range" }
+    }
+    let block = ordinal / keys.block_entries
+    let local = ordinal % keys.block_entries
+    let values = decode_key_block(keys, data, block)?
+    values[local].clone()
+}
+
+fn parse_tags(data: [u8], section: Section) -> Vec<str> fails { Error } {
+    let start = section.offset
+    let end = add_checked(start, section.size, "tag table overflow")?
+    if section.size < 8u64 || !bytes_match(data, start, "TAG1") {
+        fail .CorruptAsset { detail: "invalid tag table" }
+    }
+    let count = read_u32_be(data, start + 4u64)
+    let tags: Vec<str> = Vec.new<str>()
+    let at = start + 8u64
+    for _ in 0..count {
+        let (tag, next) = read_text_at(data, at, end)?
+        for i in 0..tags.len() {
+            if tags[i] == tag {
+                fail .CorruptAsset { detail: "duplicate tag table entry" }
+            }
+        }
+        tags.push(tag)
+        at = next
+    }
+    if at != end {
+        fail .CorruptAsset { detail: "invalid tag table contents" }
+    }
+    tags
+}
+
+fn parse_record_directory(data: [u8], section: Section, limits: Limits,
+    expected_count: u64) -> (u64, Vec<RecordBlock>) fails { Error } {
+    let start = section.offset
+    let end = add_checked(start, section.size, "record directory overflow")?
+    if section.size < 16u64 || !bytes_match(data, start, "RDIR") {
+        fail .CorruptAsset { detail: "truncated record directory" }
+    }
+    let block_entries = read_u32_be(data, start + 4u64)
+    let count = read_u32_be(data, start + 8u64)
+    let block_count = read_u32_be(data, start + 12u64)
+    if block_entries == 0u64 {
+        fail .CorruptAsset { detail: "invalid record directory" }
+    }
+    let expected_blocks = if count == 0u64 { 0u64 } else { (count + block_entries - 1u64) / block_entries }
+    if block_count != expected_blocks || count != expected_count {
+        fail .CorruptAsset { detail: "record directory count mismatch" }
+    }
+    let dir_size = add_checked(16u64, block_count * 32u64, "record directory overflow")?
+    if dir_size != section.size {
+        fail .CorruptAsset { detail: "record directory size mismatch" }
+    }
+    let blocks: Vec<RecordBlock> = Vec.new<RecordBlock>()
+    let previous_end: u64 = 0u64
+    let total_records: u64 = 0u64
+    for index in 0..block_count {
+        let at = start + 16u64 + index * 32u64
+        let offset = read_u64_be(data, at)
+        let stored_size = read_u64_be(data, at + 8u64)
+        let raw_size = read_u64_be(data, at + 16u64)
+        let record_count = read_u32_be(data, at + 24u64)
+        let crc_value = read_u32_be(data, at + 28u64).to_u32()
+        if offset < previous_end || stored_size == 0u64 || raw_size == 0u64
+            || stored_size > limits.max_block_bytes || raw_size > limits.max_decompressed_bytes
+            || record_count == 0u64 || record_count > block_entries {
+            fail .CorruptAsset { detail: "invalid record directory descriptor" }
+        }
+        previous_end = add_checked(offset, stored_size, "record block overflow")?
+        total_records = add_checked(total_records, record_count, "record count overflow")?
+        blocks.push(RecordBlock { offset, stored_size, raw_size, record_count, crc: crc_value })
+    }
+    if total_records != count {
+        fail .CorruptAsset { detail: "record directory total mismatch" }
+    }
+    (block_entries, blocks)
+}
+
+fn decode_selector(data: [u8], at: u64, end: u64) -> (SelectorValue, u64) fails { Error } {
+    if at >= end {
+        fail .CorruptAsset { detail: "truncated selector payload" }
+    }
+    let kind = data[at].to_u64()
+    if kind == 1u64 {
+        return (.Null, at + 1u64)
+    }
+    if kind == 2u64 {
+        let (text, next) = read_text_at(data, at + 1u64, end)?
+        return (.Text { value: text }, next)
+    }
+    if kind == 3u64 {
+        let (count, start) = read_varint(data, at + 1u64, end)?
+        let items: Vec<str> = Vec.new<str>()
+        let position = start
+        for _ in 0..count {
+            let (item, next) = read_text_at(data, position, end)?
+            items.push(item)
+            position = next
+        }
+        return (.List { items }, position)
+    }
+    fail .CorruptAsset { detail: "invalid selector type" }
+}
+
+fn decode_record(data: [u8], start: u64, end: u64, tags: [str]) -> LexiconValue fails { Error } {
+    if start >= end {
+        fail .CorruptAsset { detail: "empty record" }
+    }
+    let kind = data[start].to_u64()
+    let at = start + 1u64
+    if kind == 0u64 {
+        if at != end { fail .CorruptAsset { detail: "trailing bytes in record" } }
+        return .WordOnly
+    }
+    if kind == 1u64 {
+        if at != end { fail .CorruptAsset { detail: "trailing bytes in record" } }
+        return .Null
+    }
+    if kind == 2u64 {
+        let (text, next) = read_text_at(data, at, end)?
+        if next != end { fail .CorruptAsset { detail: "trailing bytes in record" } }
+        return .Scalar { text }
+    }
+    if kind == 3u64 {
+        let (count, items_start) = read_varint(data, at, end)?
+        let items: Vec<str> = Vec.new<str>()
+        at = items_start
+        for _ in 0..count {
+            let (item, next) = read_text_at(data, at, end)?
+            items.push(item)
+            at = next
+        }
+        if at != end { fail .CorruptAsset { detail: "trailing bytes in record" } }
+        return .Variants { items }
+    }
+    if kind == 4u64 {
+        let (count, entries_start) = read_varint(data, at, end)?
+        let entries: Vec<TaggedSelector> = Vec.new<TaggedSelector>()
+        at = entries_start
+        for _ in 0..count {
+            let (tag_id, after_tag) = read_varint(data, at, end)?
+            if tag_id >= tags.len() {
+                fail .CorruptAsset { detail: "unknown tag id" }
+            }
+            let (selector, next) = decode_selector(data, after_tag, end)?
+            entries.push(TaggedSelector { tag: tags[tag_id].clone(), selector })
+            at = next
+        }
+        if at != end { fail .CorruptAsset { detail: "trailing bytes in record" } }
+        return .Tagged { entries }
+    }
+    fail .CorruptAsset { detail: "invalid record type" }
+}
+
+fn decode_record_block(raw: [u8], tags: [str], expected: u64) -> Vec<LexiconValue> fails { Error } {
+    if raw.len() < 4u64 {
+        fail .CorruptAsset { detail: "truncated record block" }
+    }
+    let count = read_u32_be(raw, 0u64)
+    if count != expected {
+        fail .CorruptAsset { detail: "record block count mismatch" }
+    }
+    let table_end = add_checked(4u64, 4u64 * (count + 1u64), "record block overflow")?
+    if table_end > raw.len() {
+        fail .CorruptAsset { detail: "truncated record block offsets" }
+    }
+    let offsets: Vec<u64> = Vec.with_capacity(count + 1u64)
+    for index in 0..=count {
+        offsets.push(read_u32_be(raw, 4u64 + index * 4u64))
+    }
+    if offsets[0] != 0u64 {
+        fail .CorruptAsset { detail: "invalid record block offsets" }
+    }
+    for index in 0..count {
+        if offsets[index] > offsets[index + 1u64] {
+            fail .CorruptAsset { detail: "invalid record block offsets" }
+        }
+    }
+    if table_end + offsets[count] != raw.len() {
+        fail .CorruptAsset { detail: "record block size mismatch" }
+    }
+    let values: Vec<LexiconValue> = Vec.with_capacity(count)
+    for index in 0..count {
+        let start = table_end + offsets[index]
+        let end = table_end + offsets[index + 1u64]
+        values.push(decode_record(raw, start, end, tags)?)
+    }
+    values
+}
+
+fn load_record_block(reader: G2LexReader, records_section: Section,
+    block_index: u64) -> Vec<LexiconValue> fails { Error } {
+    if block_index >= reader.blocks.len() {
+        fail .CorruptAsset { detail: "record block out of range" }
+    }
+    let descriptor = reader.blocks[block_index]
+    let data = reader.data.view_of()
+    let section_end = add_checked(records_section.offset, records_section.size, "records section overflow")?
+    let absolute = add_checked(records_section.offset, descriptor.offset, "record block offset overflow")?
+    if absolute > section_end || descriptor.stored_size > section_end - absolute {
+        fail .CorruptAsset { detail: "record directory points outside records section" }
+    }
+    let stored = data[absolute..absolute + descriptor.stored_size]
+    let raw: Vec<u8> = match reader.codec {
+        RecordCodec.None => {
+            if stored.len() != descriptor.raw_size {
+                fail .CorruptAsset { detail: "record block size mismatch" }
+            }
+            stored.to_vec()
+        }
+        RecordCodec.Zlib => {
+            let options = std.compress.deflate.Options {
+                max_out: descriptor.raw_size
+                max_blocks: std.compress.deflate.DEFAULT_MAX_BLOCKS
+                size_hint: descriptor.raw_size
+            }
+            std.compress.deflate.inflate_zlib(stored, options) catch {
+                _ => fail .CorruptAsset { detail: "invalid compressed record block" }
+            }
+        }
+    }
+    if raw.len() != descriptor.raw_size {
+        fail .CorruptAsset { detail: "record block raw size mismatch" }
+    }
+    if std.hash.crc32(raw.view_of()).to_u64() != descriptor.crc.to_u64() {
+        fail .CorruptAsset { detail: "record block checksum mismatch" }
+    }
+    decode_record_block(raw.view_of(), reader.tags.view_of(), descriptor.record_count)?
+}
+
+fn manifest_from_sections(data: [u8], sections: Map<str, Section>) -> (str, u64, u64, RecordCodec) fails { Error } {
+    let manifest_section = sections.lookup("manifest.json") ?? fail .CorruptAsset { detail: "missing manifest.json section" }
+    let manifest_bytes = slice_bytes(data, manifest_section.offset, manifest_section.size, "manifest out of bounds")?
+    let format = json_text(manifest_bytes, "format")?
+    if format != "g2lex.lexicon.v1" {
+        fail .CorruptAsset { detail: "invalid G2Lex manifest format" }
+    }
+    let schema = json_u64(manifest_bytes, "schema")?
+    if schema != 1u64 {
+        fail .CorruptAsset { detail: "G2Lex manifest schema mismatch" }
+    }
+    let entry_count = json_u64(manifest_bytes, "entry_count")?
+    let codec_name = json_text(manifest_bytes, "record_codec")?
+    let codec = if codec_name == "none-block-v1" {
+        RecordCodec.None
+    } else if codec_name == "zlib-block-v1" {
+        RecordCodec.Zlib
+    } else {
+        fail .CorruptAsset { detail: "unsupported G2Lex v1 record codec" }
+    }
+    let value_model = json_text(manifest_bytes, "value_model")?
+    if value_model != "typed-v1" {
+        fail .CorruptAsset { detail: "unsupported G2Lex value model" }
+    }
+    let key_index = json_text(manifest_bytes, "key_index")?
+    if key_index != "front-coded-v1" {
+        fail .CorruptAsset { detail: "unsupported G2Lex key index" }
+    }
+    (format, schema, entry_count, codec)
+}
+
+/// Parses and validates a complete G2Lex v1 container. This is the shared
+/// constructor used by byte-backed and file-backed callers.
+pub fn G2LexReader.from_bytes(data: [u8], limits: Limits) -> G2LexReader fails { Error } {
+    if data.len() > limits.max_file_bytes {
+        fail .ResourceLimit { detail: "file exceeds configured byte limit" }
+    }
+    if data.len() < 36u64 {
+        fail .CorruptAsset { detail: "truncated G2Lex header" }
+    }
+    if !bytes_match(data, 0u64, "G2LX") {
+        fail .CorruptAsset { detail: "invalid G2Lex magic" }
+    }
+    let schema = read_u32_be(data, 4u64)
+    if schema != 1u64 {
+        fail .CorruptAsset { detail: "unsupported G2Lex schema" }
+    }
+    let section_count = read_u32_be(data, 8u64)
+    let toc_offset = read_u64_be(data, 20u64)
+    let file_size = read_u64_be(data, 28u64)
+    if file_size != data.len() || toc_offset < 36u64 || toc_offset + 4u64 > data.len() {
+        fail .CorruptAsset { detail: "invalid G2Lex file size or TOC offset" }
+    }
+    let (sections, _ranges) = parse_section_map(data, toc_offset, section_count, limits)?
+    let (format, manifest_schema, entry_count, codec) = manifest_from_sections(data, sections)?
+    let keys_section = sections.lookup("keys.fci") ?? fail .CorruptAsset { detail: "missing keys.fci section" }
+    let keys = parse_key_index(data, keys_section, limits)?
+    if keys.key_count != entry_count {
+        fail .CorruptAsset { detail: "G2Lex logical count mismatch" }
+    }
+    let tags_section = sections.lookup("tags.bin") ?? fail .CorruptAsset { detail: "missing tags.bin section" }
+    let tags = parse_tags(data, tags_section)?
+    let dir_section = sections.lookup("records.dir") ?? fail .CorruptAsset { detail: "missing records.dir section" }
+    let parsed_blocks = parse_record_directory(data, dir_section, limits, entry_count)?
+    let record_block_entries = parsed_blocks.0
+    let blocks = parsed_blocks.1
+    let records_section = sections.lookup("records.blocks") ?? fail .CorruptAsset { detail: "missing records.blocks section" }
+    let records_end = add_checked(records_section.offset, records_section.size, "records section overflow")?
+    for i in 0..blocks.len() {
+        let block_end = add_checked(blocks[i].offset, blocks[i].stored_size, "record block overflow")?
+        if block_end > records_section.size {
+            fail .CorruptAsset { detail: "record directory points outside records section" }
+        }
+    }
+    let _ = records_end
+    G2LexReader {
+        data: data.to_vec()
+        keys
+        record_block_entries
+        blocks
+        tags
+        codec
+        manifest_format: format
+        manifest_schema
+        entry_count
+        limits
+        cache_valid: false
+        cache_block: 0u64
+        cache_values: Vec.new<LexiconValue>()
+        cache_misses: 0u64
+        cache_hits: 0u64
+    }
+}
+
+/// Opens a file-backed asset without mmap or network access.
+pub fn G2LexReader.open(path: str) -> G2LexReader needs { std.sys.Fs } fails { Error } {
+    let data = std.sys.Fs.read(path) catch {
+        _ => fail .Io { detail: path.clone() }
+    }
+    G2LexReader.from_bytes(data.view_of(), Limits.default())?
+}
+
+pub fn G2LexReader.open_with_limits(path: str, limits: Limits) -> G2LexReader
+    needs { std.sys.Fs } fails { Error } {
+    let data = std.sys.Fs.read(path) catch {
+        _ => fail .Io { detail: path.clone() }
+    }
+    G2LexReader.from_bytes(data.view_of(), limits)?
+}
+
+pub fn G2LexReader.format(reader: G2LexReader) -> str {
+    reader.manifest_format.clone()
+}
+
+pub fn G2LexReader.schema(reader: G2LexReader) -> u64 {
+    reader.manifest_schema
+}
+
+pub fn G2LexReader.len(reader: G2LexReader) -> u64 {
+    reader.entry_count
+}
+
+pub fn G2LexReader.cache_hits(reader: G2LexReader) -> u64 {
+    reader.cache_hits
+}
+
+pub fn G2LexReader.cache_misses(reader: G2LexReader) -> u64 {
+    reader.cache_misses
+}
+
+/// Looks up one exact raw key. Missing keys return `.None`; an explicit null
+/// record returns `.Some(LexiconValue.Null)` and never falls through.
+pub fn G2LexReader.lookup(mut reader: G2LexReader, key: str) -> Option<LexiconValue>
+    fails { Error } {
+    let ordinal = key_find(reader.keys, reader.data.view_of(), key)?
+    if ordinal is .None {
+        return .None
+    }
+    let index = ordinal.unwrap_or(0u64)
+    let block_index = index / reader.record_block_entries
+    let local = index % reader.record_block_entries
+    let result = if reader.cache_valid && reader.limits.max_cache_blocks > 0u64 && reader.cache_block == block_index {
+        reader.cache_hits += 1u64
+        reader.cache_values[local].clone()
+    } else {
+        let sections = parse_cached_sections(reader)?
+        let values = load_record_block(reader, sections, block_index)?
+        if reader.limits.max_cache_blocks > 0u64 {
+            reader.cache_valid = true
+            reader.cache_block = block_index
+            reader.cache_values = values.clone()
+            reader.cache_misses += 1u64
+        }
+        values[local].clone()
+    }
+    .Some(result)
+}
+
+fn parse_cached_sections(reader: G2LexReader) -> Section fails { Error } {
+    let data = reader.data.view_of()
+    let toc_offset = read_u64_be(data, 20u64)
+    let section_count = read_u32_be(data, 8u64)
+    let (sections, _ranges) = parse_section_map(data, toc_offset, section_count, reader.limits)?
+    sections.lookup("records.blocks") ?? fail .CorruptAsset { detail: "missing records.blocks section" }
+}
+
+pub fn G2LexReader.contains_key(reader: G2LexReader, key: str) -> bool fails { Error } {
+    let found = key_find(reader.keys, reader.data.view_of(), key)?
+    found.is_some()
+}
+
+pub fn G2LexReader.key_at(reader: G2LexReader, ordinal: u64) -> str fails { Error } {
+    key_at(reader.keys, reader.data.view_of(), ordinal)?
+}
+
+/// Materializes all keys for iteration tests. Normal lookup never does this.
+pub fn G2LexReader.keys(reader: G2LexReader) -> Vec<str> fails { Error } {
+    let output: Vec<str> = Vec.with_capacity(reader.keys.key_count)
+    for block in 0..reader.keys.block_count {
+        let values = decode_key_block(reader.keys, reader.data.view_of(), block)?
+        for i in 0..values.len() {
+            output.push(values[i].clone())
+        }
+    }
+    output
+}
+
+

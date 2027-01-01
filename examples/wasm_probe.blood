@@ -1,0 +1,19 @@
+namespace bloodg2p_wasm_probe
+
+fn fixture() -> Vec<u8> {
+    std.enc.base64_decode_vec("RzJMWAAAAAEAAAAFAAAAAAAAAAAAAAAAAAADyAAAAAAAAAVMAAAAAEZDSTEAAAABAAAAAQAAAAEAAAAAAAAABwAFaGVsbG8AeyJidWlsZCI6eyJkZXRlcm1pbmlzdGljIjp0cnVlfSwiZW50cnlfY291bnQiOjEsImZvcm1hdCI6ImcybGV4LmxleGljb24udjEiLCJrZXlfYmxvY2tfZW50cmllcyI6MSwia2V5X2luZGV4IjoiZnJvbnQtY29kZWQtdjEiLCJsb2dpY2FsX3NoYTI1NiI6ImRlOWMzMzQ5MTVjNzA2ODYxMjZlNWM2ZjgxODhiODAxZmEwMDhkNzBiMDJiYTVmMjU1ZGZiMDc4NDBkNjJlZWEiLCJyZWNvcmRfYmxvY2tfZW50cmllcyI6MSwicmVjb3JkX2NvZGVjIjoiemxpYi1ibG9jay12MSIsInNjaGVtYSI6MSwic291cmNlIjp7ImF0dHJpYnV0aW9uIjpudWxsLCJkaWFsZWN0IjpudWxsLCJkaXNwbGF5X25hbWUiOm51bGwsImdlbmVyYXRvciI6bnVsbCwibGFuZ3VhZ2UiOm51bGwsImxpY2Vuc2UiOiIiLCJsaWNlbnNlX2V4cHJlc3Npb24iOm51bGwsImxpY2Vuc2VfbmFtZSI6bnVsbCwibGljZW5zZV91cmwiOm51bGwsImxvY2FsZSI6bnVsbCwicGFyc2VyX2lkIjpudWxsLCJwYXJzZXJfdmVyc2lvbiI6IjEiLCJwYXRoIjpudWxsLCJwcm9udW5jaWF0aW9uX2FscGhhYmV0IjpudWxsLCJwcm9udW5jaWF0aW9uX3NlcGFyYXRvciI6bnVsbCwicHJvdmVuYW5jZV9zdGF0dXMiOiIiLCJwcm92aWRlciI6bnVsbCwicmV2aXNpb24iOm51bGwsInJvbGVfbmFtZXNwYWNlIjpudWxsLCJzb3VyY2VfZm9ybWF0IjpudWxsLCJzb3VyY2VfaWQiOiJmaWxlIiwic291cmNlX3NoYTI1NiI6bnVsbCwic291cmNlX3NpemVfYnl0ZXMiOm51bGwsInNvdXJjZV91cmwiOm51bGwsInZpZXdfdmVyc2lvbiI6IjEifSwidmFsdWVfbW9kZWwiOiJ0eXBlZC12MSJ9CgAAAHjaY2BgYGSAAG4mzoyTs0935OSf6gIAG9EFZgAAAAAAUkRJUgAAAAEAAAABAAAAAQAAAAAAAAAAAAAAAAAAABsAAAAAAAAAFwAAAAFZC/AZVEFHMQAAAAAAAAAFAAhrZXlzLmZjaQAAAAAAAAAoAAAAAAAAAB8AAAAAAAAAHwAAAAgAAAAAixCcfQDd/Zr+3qxl+YvdkvtSJJcyRmlDvOuuDloIf+AADW1hbmlmZXN0Lmpzb24AAAAAAAAASAAAAAAAAAMlAAAAAAAAAyUAAAAIAAAAAFzPQlvYAEGHGh0/3a4xGFfMSwSGtE6biS5xw13Y9ZMwAA5yZWNvcmRzLmJsb2NrcwAAAAAAAANwAAAAAAAAABsAAAAAAAAAGwAAAAgAAAAAlIpSsncuwVvwPx+eNNsQ8oOz2cqRjS2akYMhB0VCdZAAC3JlY29yZHMuZGlyAAAAAAAAA5AAAAAAAAAAMAAAAAAAAAAwAAAACAAAAAA+CIKqyoQRJ37XYpnzr61XbgS7dN/zGJsKloaLY44uZQAIdGFncy5iaW4AAAAAAAADwAAAAAAAAAAIAAAAAAAAAAgAAAAIAAAAANqX44y8Kw2xGUTyae2WLpmoonCMTp19i2u6eSYGbmKt", .Standard) catch { _ => Vec.new<u8>() }
+}
+
+/// Byte-backed WASM probe: no filesystem, no mmap, no native provider.
+pub fn main() -> u8 {
+    let bytes = fixture()
+    let reader = bloodg2p.G2LexReader.from_bytes(bytes.view_of(), bloodg2p.Limits.default()) catch {
+        _ => return 1u8
+    }
+    let value = reader.lookup("hello") catch { _ => return 2u8 }
+    if value is .Some(.Scalar { text }) {
+        let encoded = bloodg2p.encode_kokoro_1_0(text, "ipa", false) catch { _ => return 3u8 }
+        if encoded.ids.len() > 0u64 { return 0u8 }
+    }
+    4u8
+}

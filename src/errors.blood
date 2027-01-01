@@ -1,0 +1,54 @@
+namespace bloodg2p
+
+/// Typed failures shared by the whole library. Errors are never silently
+/// converted into empty results or substituted backends.
+pub enum Error {
+    InvalidUtf8 { at: u64 }
+    InvalidSpan { start: u64, end: u64 }
+    InvalidConfiguration { detail: str }
+    MissingAsset { detail: str }
+    CorruptAsset { detail: str }
+    UnsupportedLanguage { language: str }
+    UnsupportedAlphabet { alphabet: str }
+    UnsupportedSymbol { symbol: str }
+    UnavailableBackend { name: str }
+    UnresolvedPronunciation { word: str }
+    ResourceLimit { detail: str }
+    Io { detail: str }
+}
+
+/// Stable machine-readable error code for bindings.
+pub fn Error.code(err: Error) -> str {
+    match err {
+        Error.InvalidUtf8 { .. } => "invalid_utf8"
+        Error.InvalidSpan { .. } => "invalid_span"
+        Error.InvalidConfiguration { .. } => "invalid_configuration"
+        Error.MissingAsset { .. } => "missing_asset"
+        Error.CorruptAsset { .. } => "corrupt_asset"
+        Error.UnsupportedLanguage { .. } => "unsupported_language"
+        Error.UnsupportedAlphabet { .. } => "unsupported_alphabet"
+        Error.UnsupportedSymbol { .. } => "unsupported_symbol"
+        Error.UnavailableBackend { .. } => "unavailable_backend"
+        Error.UnresolvedPronunciation { .. } => "unresolved_pronunciation"
+        Error.ResourceLimit { .. } => "resource_limit"
+        Error.Io { .. } => "io"
+    }
+}
+
+/// Human-readable diagnostic message.
+pub fn Error.message(err: Error) -> str {
+    match err {
+        Error.InvalidUtf8 { at } => "invalid UTF-8 at byte ${at}"
+        Error.InvalidSpan { start, end } => "invalid span ${start}..${end}"
+        Error.InvalidConfiguration { detail } => "invalid configuration: $detail"
+        Error.MissingAsset { detail } => "missing asset: $detail"
+        Error.CorruptAsset { detail } => "corrupt asset: $detail"
+        Error.UnsupportedLanguage { language } => "unsupported language: $language"
+        Error.UnsupportedAlphabet { alphabet } => "unsupported alphabet: $alphabet"
+        Error.UnsupportedSymbol { symbol } => "unsupported symbol: $symbol"
+        Error.UnavailableBackend { name } => "backend unavailable: $name"
+        Error.UnresolvedPronunciation { word } => "unresolved pronunciation for \"$word\""
+        Error.ResourceLimit { detail } => "resource limit exceeded: $detail"
+        Error.Io { detail } => "I/O error: $detail"
+    }
+}

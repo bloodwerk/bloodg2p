@@ -1,0 +1,17 @@
+# profile	input	folded	ids	missing
+kitten-v0.8	hɛˈloʊ!	hɛˈloʊ!	0,50,86,156,54,57,135,5,10,0	
+kitten-v0.8	hɛloʊ§	hɛloʊ§	0,50,86,54,57,135,10,0	§
+kitten-v0.8	x§y	x§y	0,66,67,10,0	§
+kitten-tts2-nano	hɛˈloʊ!	hɛˈloʊ!	0,50,86,156,54,57,135,5,10,0	
+kitten-tts2-nano	hɛloʊ§	hɛloʊ	0,50,86,54,57,135,10,0	§
+kitten-tts2-nano	hɭɛɵ!	hlɛø!	0,50,54,86,116,5,10,0	
+kitten-tts2-pico	hɛˈloʊ!	hɛˈloʊ!	0,50,86,156,54,57,135,5,10,0	
+kitten-tts2-pico	hɛloʊ§	hɛloʊ	0,50,86,54,57,135,10,0	§
+kitten-tts2-pico	hɭɛɵ!	hlɛø!	0,50,54,86,116,5,10,0	
+kitten-tts2-mini	hɛˈloʊ!	hɛˈloʊ!	0,50,86,156,54,57,135,5,10,0	
+kitten-tts2-mini	hɛloʊ§	hɛloʊ	0,50,86,54,57,135,10,0	§
+kitten-tts2-mini	hɭɛɵ!	hlɛø!	0,50,54,86,116,5,10,0	
+inflect-v2	hɛˈloʊ!	hɛˈloʊ!	0,50,0,86,0,156,0,54,0,57,0,135,0,5,0	
+inflect-v2	æb	æb	0,72,0,44,0	
+piper	hɛloʊ!	hɛloʊ!	1,0,3,0,4,0,5,0,6,0,7,0,9,0,2	
+piper	hɛ§o!	hɛ§o!	1,0,3,0,4,0,6,0,9,0,2	§

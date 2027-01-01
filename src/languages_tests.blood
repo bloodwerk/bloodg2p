@@ -1,0 +1,117 @@
+namespace bloodg2p
+
+fn decode_context(value: str) -> str {
+    if value == "-" { return "" }
+    value.replace("+", " ")
+}
+
+test "German rule port matches reference golden cases" {
+    provide { std.sys.Host } {
+        let content = std.sys.Fs.read_text("tests/fixtures/languages/golden.tsv")?
+        let lines = content.lines()
+        let checked = 0u64
+        for i in 0..lines.len() {
+            let line = lines[i]
+            if line.is_empty() || line.starts_with("#") { continue }
+            let parts = line.split("\t")
+            assert parts.len() == 6u64
+            if parts[0] == "de" {
+                let got = german_word_to_phonemes(parts[1])
+                if got is .Some(value) {
+                    assert value == parts[4]
+                } else {
+                    fail Error.InvalidConfiguration { detail: "German rule returned none" }
+                }
+                checked += 1u64
+            }
+        }
+        assert checked == 20u64
+    }
+}
+
+test "English heteronym resolver matches reference golden cases" {
+    provide { std.sys.Host } {
+        let content = std.sys.Fs.read_text("tests/fixtures/languages/golden.tsv")?
+        let lines = content.lines()
+        let checked = 0u64
+        for i in 0..lines.len() {
+            let line = lines[i]
+            if line.is_empty() || line.starts_with("#") { continue }
+            let parts = line.split("\t")
+            if parts[0] == "heteronym" {
+                let left = decode_context(parts[2])
+                let right = decode_context(parts[3])
+                let decision = resolve_english_heteronym(parts[1], left, right)
+                if decision is .Some(value) {
+                    assert value.ipa == parts[4]
+                    assert value.rule_id == parts[5]
+                } else {
+                    fail Error.InvalidConfiguration { detail: "heteronym resolver returned none" }
+                }
+                checked += 1u64
+            }
+        }
+        assert checked == 14u64
+        let ambiguous = resolve_english_heteronym("minute", "", "banana")
+        assert ambiguous.is_none()
+    }
+}
+
+fn english_is(word: str, expected: str) -> bool {
+    match english_word_to_phonemes(word) {
+        .Some(value) => value == expected
+        .None => false
+    }
+}
+
+test "narrow English rules are deterministic and reject non-ASCII" {
+    assert english_is("cat", "kæt")
+    assert english_is("ship", "ʃɪp")
+    assert english_is("chip", "tʃɪp")
+    assert english_is("thin", "θɪn")
+    assert english_is("phone", "foʊn")
+    assert english_is("cake", "keɪk")
+    assert english_is("time", "taɪm")
+    assert english_is("book", "bʊk")
+    assert english_is("rain", "ɹeɪn")
+    assert english_is("house", "haʊs")
+    assert english_is("boy", "bɔɪ")
+    assert english_word_to_phonemes("Straße").is_none()
+}
+
+test "routing policies, spans and overrides validate explicitly" {
+    let policy = RoutePolicy.new("en-US")
+    policy.allow("de-DE")?
+    assert policy.allows("de-DE")
+    assert !policy.allows("fr-FR")
+    let text = "hello world"
+    let tokens = tokenize(text)?
+    let same = tokenize(text)?
+    assert same.len() == tokens.len()
+    let spans: Vec<LanguageSpan> = Vec.new<LanguageSpan>()
+    spans.push(LanguageSpan { span: Span { start_byte: 0u64, end_byte: 5u64 }, language: "en-US" })
+    spans.push(LanguageSpan { span: Span { start_byte: 6u64, end_byte: 11u64 }, language: "de-DE" })
+    validate_route_input(text, spans.view_of(), policy)?
+    assert route_token_language(tokens[0], spans.view_of(), policy) == "en-US"
+    assert route_token_language(tokens[2], spans.view_of(), policy) == "de-DE"
+    let overlap: Vec<LanguageSpan> = Vec.new<LanguageSpan>()
+    overlap.push(LanguageSpan { span: Span { start_byte: 0u64, end_byte: 7u64 }, language: "en-US" })
+    overlap.push(LanguageSpan { span: Span { start_byte: 5u64, end_byte: 11u64 }, language: "de-DE" })
+    let rejected = try {
+        validate_route_input(text, overlap.view_of(), policy)?
+        false
+    } catch {
+        Error.InvalidSpan { .. } => true
+        _ => false
+    }
+    assert rejected
+    let unsupported = RoutePolicy.new("fr-FR")
+    let bad_lang = try {
+        validate_route_input(text, [], unsupported)?
+        false
+    } catch {
+        Error.UnsupportedLanguage { language } => language == "fr-FR"
+        _ => false
+    }
+    assert bad_lang
+}

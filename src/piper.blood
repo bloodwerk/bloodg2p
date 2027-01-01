@@ -1,0 +1,385 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct PiperEntry {
+    pub symbol: str
+    pub ids: Vec<u64>
+}
+
+/// Validated subset of a Piper voice config. `source_language` and
+/// `espeak_voice` are intentionally separate fields.
+@derive(Eq, Show)
+pub struct PiperVoiceConfig {
+    pub num_symbols: u64
+    pub num_speakers: u64
+    pub sample_rate: u64
+    pub phoneme_type: str
+    pub espeak_voice: str
+    pub source_language: str
+    pub default_speaker_id: u64
+    pub entries: Vec<PiperEntry>
+}
+
+pub fn PiperVoiceConfig.uses_text_mode(config: PiperVoiceConfig) -> bool {
+    config.phoneme_type == "text"
+}
+
+fn piper_json_str(cursor: std.json.Cursor, key: str) -> str fails { Error } {
+    let value = cursor.field(key).as_str() catch {
+        _ => fail .InvalidConfiguration { detail: "Piper voice config missing string field" }
+    }
+    value.clone()
+}
+
+fn piper_opt_str(cursor: std.json.Cursor, key: str) -> str {
+    let field = cursor.get_field(key) catch { _ => return "" }
+    if field is .Some(value) {
+        let parsed = value.as_str() catch { _ => return "" }
+        return parsed.clone()
+    }
+    "".clone()
+}
+
+fn piper_opt_u64(cursor: std.json.Cursor, key: str, fallback: u64) -> u64 {
+    let field = cursor.get_field(key) catch { _ => return fallback }
+    if field is .Some(value) {
+        let parsed = value.as_u64() catch { _ => return fallback }
+        return parsed
+    }
+    fallback
+}
+
+fn parse_piper_ids(value: std.json.Cursor) -> Vec<u64> fails { Error } {
+    let ids: Vec<u64> = Vec.new<u64>()
+    let kind = value.kind() catch {
+        _ => fail .InvalidConfiguration { detail: "invalid Piper ID value" }
+    }
+    if kind == .Array {
+        let cursor = value
+        let elem = cursor.next_elem() catch {
+            _ => fail .InvalidConfiguration { detail: "invalid Piper ID array" }
+        }
+        while elem is .Some(item) {
+            let id = item.as_u64() catch {
+                _ => fail .InvalidConfiguration { detail: "Piper ID must be an integer" }
+            }
+            ids.push(id)
+            let next = cursor.next_elem() catch {
+                _ => fail .InvalidConfiguration { detail: "invalid Piper ID array" }
+            }
+            elem = next
+        }
+    } else {
+        let id = value.as_u64() catch {
+            _ => fail .InvalidConfiguration { detail: "Piper ID must be an integer" }
+        }
+        ids.push(id)
+    }
+    ids
+}
+
+/// Parses the validated subset of a Piper `.onnx.json` voice config.
+pub fn PiperVoiceConfig.from_bytes(data: [u8]) -> PiperVoiceConfig fails { Error } {
+    let cursor = std.json.Cursor.new(data)
+    let num_symbols = piper_opt_u64(cursor, "num_symbols", 0u64)
+    if num_symbols == 0u64 {
+        fail .InvalidConfiguration { detail: "Piper config requires positive num_symbols" }
+    }
+    let num_speakers = piper_opt_u64(cursor, "num_speakers", 1u64)
+    if num_speakers == 0u64 {
+        fail .InvalidConfiguration { detail: "Piper config requires positive num_speakers" }
+    }
+    let audio = cursor.field("audio") catch {
+        _ => fail .InvalidConfiguration { detail: "Piper config missing audio" }
+    }
+    let sample_rate = audio.field("sample_rate").as_u64() catch {
+        _ => fail .InvalidConfiguration { detail: "Piper config missing audio.sample_rate" }
+    }
+    let phoneme_type = piper_opt_str(cursor, "phoneme_type")
+    let phoneme_type = if phoneme_type.is_empty() { "espeak".clone() } else { phoneme_type }
+    let espeak_voice = piper_opt_str(cursor, "espeak.voice")
+    let espeak_voice = if espeak_voice.is_empty() {
+        let espeak = cursor.get_field("espeak") catch { _ => .None }
+        if espeak is .Some(es) { piper_opt_str(es, "voice") } else { "" }
+    } else {
+        espeak_voice
+    }
+    let espeak_voice = if espeak_voice.is_empty() { "en-us".clone() } else { espeak_voice }
+    let source_language = piper_opt_str(cursor, "language")
+    let default_speaker_id = piper_opt_u64(cursor, "default_speaker_id", 0u64)
+    let map_cursor = cursor.field("phoneme_id_map") catch {
+        _ => fail .InvalidConfiguration { detail: "Piper config missing phoneme_id_map" }
+    }
+    let entries: Vec<PiperEntry> = Vec.new<PiperEntry>()
+    let member = map_cursor.next_field() catch {
+        _ => fail .InvalidConfiguration { detail: "invalid phoneme_id_map" }
+    }
+    while member is .Some(item) {
+        let symbol = text_from_utf8(item.key_raw) catch {
+            _ => fail .InvalidConfiguration { detail: "invalid phoneme key in Piper config" }
+        }
+        let ids = parse_piper_ids(item.value)?
+        if ids.len() == 0u64 {
+            fail .InvalidConfiguration { detail: "empty Piper ID list" }
+        }
+        for i in 0..ids.len() {
+            if ids[i] >= num_symbols {
+                fail .InvalidConfiguration { detail: "Piper ID outside num_symbols" }
+            }
+        }
+        entries.push(PiperEntry { symbol, ids })
+        let next = map_cursor.next_field() catch {
+            _ => fail .InvalidConfiguration { detail: "invalid phoneme_id_map" }
+        }
+        member = next
+    }
+    let config = PiperVoiceConfig {
+        num_symbols
+        num_speakers
+        sample_rate
+        phoneme_type
+        espeak_voice
+        source_language
+        default_speaker_id
+        entries
+    }
+    let _ = piper_control(config, "^")?
+    let _ = piper_control(config, "_")?
+    let _ = piper_control(config, "$")?
+    config
+}
+
+pub fn PiperVoiceConfig.from_json(path: str) -> PiperVoiceConfig
+    needs { std.sys.Fs } fails { Error } {
+    let bytes = std.sys.Fs.read(path) catch {
+        _ => fail .Io { detail: path.clone() }
+    }
+    PiperVoiceConfig.from_bytes(bytes.view_of())?
+}
+
+fn piper_control(config: PiperVoiceConfig, symbol: str) -> Vec<u64> fails { Error } {
+    for i in 0..config.entries.len() {
+        if config.entries[i].symbol == symbol {
+            return config.entries[i].ids.clone()
+        }
+    }
+    fail .InvalidConfiguration { detail: "Piper phoneme_id_map missing control symbol" }
+}
+
+fn piper_lookup(config: PiperVoiceConfig, symbol: str) -> Option<Vec<u64>> {
+    for i in 0..config.entries.len() {
+        if config.entries[i].symbol == symbol {
+            return .Some(config.entries[i].ids.clone())
+        }
+    }
+    .None
+}
+
+fn piper_contains(dropped: [str], symbol: str) -> bool {
+    for i in 0..dropped.len() {
+        if dropped[i] == symbol { return true }
+    }
+    false
+}
+
+/// Encodes precomputed Piper phoneme symbols with
+/// `BOS + PAD + (phoneme + PAD)* + EOS`. Missing symbols follow the explicit
+/// policy (`error`, `warn`, `ignore`) and are always reported.
+pub fn encode_piper(symbols: str, config: PiperVoiceConfig, missing_policy: str)
+    -> EncodedResult fails { Error } {
+    if missing_policy != "error" && missing_policy != "warn" && missing_policy != "ignore" {
+        fail .InvalidConfiguration { detail: "Piper missing policy must be error, warn or ignore" }
+    }
+    let bos = piper_control(config, "^")?
+    let pad = piper_control(config, "_")?
+    let eos = piper_control(config, "$")?
+    let out: Vec<u64> = Vec.new<u64>()
+    let dropped: Vec<str> = Vec.new<str>()
+    let diagnostics: Vec<CodecDiagnostic> = Vec.new<CodecDiagnostic>()
+    let valid = std.text.Builder.new()
+    for i in 0..bos.len() { out.push(bos[i]) }
+    for i in 0..pad.len() { out.push(pad[i]) }
+    let at = 0u64
+    while at < symbols.len() {
+        let decoded = std.text.decode_char(symbols, at)
+        let cp: u32 = decoded.c
+        let builder = std.text.Builder.new()
+        let _ = builder.push_scalar(cp)
+        let symbol = builder.to_str()
+        let found = piper_lookup(config, symbol)
+        if found is .Some(ids) {
+            for i in 0..ids.len() { out.push(ids[i]) }
+            for i in 0..pad.len() { out.push(pad[i]) }
+            valid.push_str(symbol)
+        } else {
+            if missing_policy == "error" {
+                fail .UnsupportedSymbol { symbol: symbol.clone() }
+            }
+            if !piper_contains(dropped.view_of(), symbol) {
+                dropped.push(symbol.clone())
+            }
+            if missing_policy == "warn" {
+                diagnostics.push(CodecDiagnostic {
+                    profile: "piper".clone()
+                    kind: "missing_phoneme".clone()
+                    symbol: symbol.clone()
+                    message: "phoneme is not present in voice phoneme_id_map"
+                })
+            }
+        }
+        at += decoded.len
+    }
+    for i in 0..eos.len() { out.push(eos[i]) }
+    let sentences: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    if valid.len() > 0u64 {
+        sentences.push(EncodedSentence { text: valid.to_str(), ids: out.clone() })
+    }
+    EncodedResult {
+        profile: "piper"
+        symbols: valid.to_str()
+        ids: out
+        sentences
+        dropped_symbols: dropped
+        diagnostics
+    }
+}
+
+pub fn encode_piper_sentences(sentences: [str], config: PiperVoiceConfig, missing_policy: str)
+    -> EncodedResult fails { Error } {
+    let all_ids: Vec<u64> = Vec.new<u64>()
+    let frames: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    let dropped: Vec<str> = Vec.new<str>()
+    let diagnostics: Vec<CodecDiagnostic> = Vec.new<CodecDiagnostic>()
+    let all_symbols = std.text.Builder.new()
+    for i in 0..sentences.len() {
+        let result = encode_piper(sentences[i], config, missing_policy)?
+        frames.push(EncodedSentence { text: sentences[i].clone(), ids: result.ids.clone() })
+        for j in 0..result.ids.len() { all_ids.push(result.ids[j]) }
+        for j in 0..result.dropped_symbols.len() {
+            if !piper_contains(dropped.view_of(), result.dropped_symbols[j]) {
+                dropped.push(result.dropped_symbols[j].clone())
+            }
+        }
+        for j in 0..result.diagnostics.len() { diagnostics.push(result.diagnostics[j].clone()) }
+        all_symbols.push_str(result.symbols)
+    }
+    EncodedResult {
+        profile: "piper"
+        symbols: all_symbols.to_str()
+        ids: all_ids
+        sentences: frames
+        dropped_symbols: dropped
+        diagnostics
+    }
+}
+
+@derive(Copy, Eq, Show)
+pub enum PiperSegmentKind {
+    Text
+    Phonemes
+}
+
+@derive(Eq, Show)
+pub struct PiperSegment {
+    pub kind: PiperSegmentKind
+    pub value: str
+    pub source_start: u64
+    pub source_end: u64
+}
+
+fn find_pattern(text: str, pattern: str, from: u64) -> Option<u64> {
+    if pattern.len() > text.len() || from > text.len() - pattern.len() {
+        return .None
+    }
+    let at = from
+    while at + pattern.len() <= text.len() {
+        let matched = true
+        for j in 0..pattern.len() {
+            if text.byte(at + j) != pattern.byte(j) {
+                matched = false
+                break
+            }
+        }
+        if matched { return .Some(at) }
+        at += 1u64
+    }
+    .None
+}
+
+/// Parses `[[raw phoneme]]` blocks without interpreting their contents.
+pub fn parse_piper_raw_blocks(text: str) -> Vec<PiperSegment> {
+    let segments: Vec<PiperSegment> = Vec.new<PiperSegment>()
+    let position = 0u64
+    let text_start = 0u64
+    while position < text.len() {
+        let opening = find_pattern(text, "[[", position)
+        let closing = find_pattern(text, "]]", position)
+        if opening is .None && closing is .None { break }
+        if closing is .Some(close_at) && (opening is .None || close_at < opening.unwrap_or(0u64)) {
+            position = close_at + 2u64
+            continue
+        }
+        let open_at = opening.unwrap_or(0u64)
+        if open_at > text_start {
+            segments.push(PiperSegment {
+                kind: .Text
+                value: text[text_start..open_at].clone()
+                source_start: text_start
+                source_end: open_at
+            })
+        }
+        let end_opt = find_pattern(text, "]]", open_at + 2u64)
+        if end_opt is .None {
+            let merged = std.text.Builder.new()
+            let start_at = open_at
+            if segments.len() > 0u64 && segments[segments.len() - 1u64].kind == .Text {
+                start_at = segments[segments.len() - 1u64].source_start
+                merged.push_str(segments[segments.len() - 1u64].value)
+                merged.push_str(text[open_at..text.len()])
+                segments[segments.len() - 1u64] = PiperSegment {
+                    kind: .Text
+                    value: merged.to_str()
+                    source_start: start_at
+                    source_end: text.len()
+                }
+            } else {
+                merged.push_str(text[open_at..text.len()])
+                segments.push(PiperSegment {
+                    kind: .Text
+                    value: merged.to_str()
+                    source_start: start_at
+                    source_end: text.len()
+                })
+            }
+            return segments
+        }
+        let end = end_opt.unwrap_or(text.len())
+        let raw = text[open_at + 2u64..end].trim()
+        if raw.len() > 0u64 {
+            segments.push(PiperSegment {
+                kind: .Phonemes
+                value: raw.clone()
+                source_start: open_at
+                source_end: end + 2u64
+            })
+        }
+        position = end + 2u64
+        text_start = position
+    }
+    if text_start < text.len() {
+        segments.push(PiperSegment {
+            kind: .Text
+            value: text[text_start..text.len()].clone()
+            source_start: text_start
+            source_end: text.len()
+        })
+    } else if segments.len() == 0u64 && text.len() > 0u64 {
+        segments.push(PiperSegment {
+            kind: .Text
+            value: text.clone()
+            source_start: 0u64
+            source_end: text.len()
+        })
+    }
+    segments
+}

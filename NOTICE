@@ -1,0 +1,16 @@
+BloodG2P
+Copyright (c) 2027 bloodwerk
+
+Original source code and documentation are licensed under the MIT License
+(see LICENSE).
+
+Behavioral compatibility references (pinned commits in refs.lock):
+kokorog2p, g2lex, lexphon, kitteng2p, piperg2p, inflectg2p, g2lex-data and
+espeakng-runtime are Apache-2.0 projects. Their code, data and assets remain
+under their upstream licenses. Generated Blood tables in
+src/kokoro_vocab.blood and src/codec_tables.blood derive from pinned Apache-2.0
+vocabularies/configurations and retain upstream attribution.
+
+No third-party pronunciation assets or model files are redistributed in this
+repository. Installed assets remain external and are verified explicitly by
+SHA-256 when used.

@@ -1,0 +1,208 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct LanguageSpan {
+    pub span: Span
+    pub language: str
+}
+
+@derive(Eq, Show)
+pub struct SpanOverride {
+    pub span: Span
+    pub symbols: str
+    pub alphabet: str
+}
+
+@derive(Eq, Show)
+pub struct SpanAnnotation {
+    pub span: Span
+    pub key: str
+    pub value: str
+}
+
+/// Routing always has an explicit default language and a hard candidate
+/// allowlist. Automatic routing is opt-in.
+@derive(Eq, Show)
+pub struct RoutePolicy {
+    pub default_language: str
+    pub allowlist: Vec<str>
+    pub auto_routing: bool
+}
+
+pub fn is_supported_language(language: str) -> bool {
+    language == "en-US" || language == "de-DE" || language == "en" || language == "de"
+}
+
+fn base_language(language: str) -> str {
+    for i in 0..language.len() {
+        let b = language.byte(i)
+        if b == 45u8 || b == 95u8 {
+            return language[0..i]
+        }
+    }
+    language.clone()
+}
+
+pub fn RoutePolicy.new(move default_language: str) -> RoutePolicy {
+    let allowlist: Vec<str> = Vec.new<str>()
+    allowlist.push(default_language.clone())
+    RoutePolicy { default_language, allowlist, auto_routing: false }
+}
+
+pub fn RoutePolicy.enable_auto(mut policy: RoutePolicy, enabled: bool) {
+    policy.auto_routing = enabled
+}
+
+pub fn RoutePolicy.allows(policy: RoutePolicy, language: str) -> bool {
+    for i in 0..policy.allowlist.len() {
+        if policy.allowlist[i] == language {
+            return true
+        }
+    }
+    false
+}
+
+pub fn RoutePolicy.allow(mut policy: RoutePolicy, language: str) -> bool fails { Error } {
+    if !is_supported_language(language) {
+        fail .UnsupportedLanguage { language: language.clone() }
+    }
+    if policy.allows(language) {
+        return false
+    }
+    policy.allowlist.push(language.clone())
+    true
+}
+
+fn spans_overlap(left: Span, right: Span) -> bool {
+    !left.is_empty() && !right.is_empty() && left.start_byte < right.end_byte
+        && right.start_byte < left.end_byte
+}
+
+/// Validates policy, explicit language spans, ordering and overlap rules.
+pub fn validate_route_input(text: str, spans: [LanguageSpan], policy: RoutePolicy)
+    fails { Error } {
+    if policy.default_language.is_empty() || !is_supported_language(policy.default_language) {
+        fail .UnsupportedLanguage { language: policy.default_language.clone() }
+    }
+    if !policy.allows(policy.default_language) {
+        fail .UnsupportedLanguage { language: policy.default_language.clone() }
+    }
+    for i in 0..spans.len() {
+        let span = spans[i]
+        validate_span(text, span.span)?
+        if !is_supported_language(span.language) {
+            fail .UnsupportedLanguage { language: span.language.clone() }
+        }
+        if !policy.allows(span.language) {
+            fail .UnsupportedLanguage { language: span.language.clone() }
+        }
+        for j in (i + 1u64)..spans.len() {
+            if spans_overlap(span.span, spans[j].span) {
+                fail .InvalidSpan { start: span.span.start_byte, end: spans[j].span.end_byte }
+            }
+        }
+    }
+}
+
+fn covering_language(token: Token, spans: [LanguageSpan]) -> Option<str> {
+    for i in 0..spans.len() {
+        let current = spans[i]
+        if current.span.start_byte <= token.span.start_byte
+            && token.span.end_byte <= current.span.end_byte {
+            return .Some(current.language.clone())
+        }
+    }
+    .None
+}
+
+/// Resolves a token from explicit spans or the policy default (no inference).
+pub fn route_token_language(token: Token, spans: [LanguageSpan], policy: RoutePolicy) -> str {
+    match covering_language(token, spans) {
+        .Some(language) => language
+        .None => policy.default_language.clone()
+    }
+}
+
+fn text_has_non_ascii(text: str) -> bool {
+    for i in 0..text.len() {
+        if text.byte(i) >= 128u8 { return true }
+    }
+    false
+}
+
+/// Auto routing is opt-in and bounded by the allowlist. It only chooses a
+/// configured compatible candidate; ambiguous Latin text stays on the default.
+pub fn auto_route_language(token: Token, source: str, spans: [LanguageSpan],
+    policy: RoutePolicy) -> str fails { Error } {
+    let explicit = covering_language(token, spans)
+    if explicit is .Some(language) {
+        return language
+    }
+    if !policy.auto_routing {
+        return policy.default_language.clone()
+    }
+    let text = slice_span(source, token.span)?
+    if !text_has_non_ascii(text) {
+        return policy.default_language.clone()
+    }
+    let base_default = base_language(policy.default_language)
+    let candidate = if base_default == "de" { "en-US" } else { "de-DE" }
+    if policy.allows(candidate) && is_supported_language(candidate) {
+        return candidate
+    }
+    policy.default_language.clone()
+}
+
+/// Sub-token overrides are explicitly not split: overrides must align to one
+/// complete token span, otherwise they fail with InvalidSpan.
+pub fn validate_overrides(text: str, tokens: [Token], overrides: [SpanOverride])
+    fails { Error } {
+    for i in 0..overrides.len() {
+        let item = overrides[i]
+        validate_span(text, item.span)?
+        check_alphabet(item.alphabet)?
+        if item.symbols.is_empty() {
+            fail .InvalidConfiguration { detail: "override symbols must be nonempty" }
+        }
+        let matched = false
+        for t in 0..tokens.len() {
+            if tokens[t].span.start_byte == item.span.start_byte
+                && tokens[t].span.end_byte == item.span.end_byte {
+                matched = true
+            }
+        }
+        if !matched {
+            fail .InvalidSpan { start: item.span.start_byte, end: item.span.end_byte }
+        }
+        for j in (i + 1u64)..overrides.len() {
+            if spans_overlap(item.span, overrides[j].span) {
+                fail .InvalidSpan { start: item.span.start_byte, end: overrides[j].span.end_byte }
+            }
+        }
+    }
+}
+
+pub fn validate_annotations(text: str, annotations: [SpanAnnotation]) fails { Error } {
+    for i in 0..annotations.len() {
+        let item = annotations[i]
+        validate_span(text, item.span)?
+        if item.key.is_empty() || item.value.is_empty() {
+            fail .InvalidConfiguration { detail: "annotation key and value must be nonempty" }
+        }
+        for j in (i + 1u64)..annotations.len() {
+            if spans_overlap(item.span, annotations[j].span) {
+                fail .InvalidSpan { start: item.span.start_byte, end: annotations[j].span.end_byte }
+            }
+        }
+    }
+}
+
+pub fn override_index(token: Token, overrides: [SpanOverride]) -> Option<u64> {
+    for i in 0..overrides.len() {
+        if overrides[i].span.start_byte == token.span.start_byte
+            && overrides[i].span.end_byte == token.span.end_byte {
+            return .Some(i)
+        }
+    }
+    .None
+}

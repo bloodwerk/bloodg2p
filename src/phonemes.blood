@@ -1,0 +1,31 @@
+namespace bloodg2p
+
+/// Lossless pronunciation record. Symbols are retained as supplied; no lossy
+/// normalization occurs unless a codec profile explicitly requests it.
+@derive(Eq, Show)
+pub struct Pronunciation {
+    pub alphabet: str
+    pub symbols: str
+    pub source: str
+    pub trace: str
+    pub unknown_symbols: Vec<str>
+}
+
+pub fn Pronunciation.new(move alphabet: str, move symbols: str, move source: str, move trace: str) -> Pronunciation {
+    Pronunciation {
+        alphabet
+        symbols
+        source
+        trace
+        unknown_symbols: Vec.new<str>()
+    }
+}
+
+/// Validates a declared alphabet against known exact identities.
+pub fn check_alphabet(alphabet: str) fails { Error } {
+    if alphabet != "ipa" && alphabet != "kokoro-ipa" && alphabet != "espeak"
+        && alphabet != "kitten-v0.8" && alphabet != "kitten-tts2"
+        && alphabet != "piper-phoneme" && alphabet != "inflect-ipa" {
+        fail .UnsupportedAlphabet { alphabet: alphabet.clone() }
+    }
+}

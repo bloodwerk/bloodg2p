@@ -1,0 +1,23 @@
+{
+  "entries": {
+    "AA": {
+      "DEFAULT": "ˈɑˌɑ",
+      "NOUN": null
+    },
+    "NoneTag": {
+      "None": "n"
+    },
+    "empty": "",
+    "live": {
+      "DEFAULT": "lˈIv",
+      "VERB": "lˈɪv"
+    },
+    "unicode": "naïve",
+    "variants": [
+      "first",
+      "second"
+    ],
+    "word": "__WORD_ONLY__"
+  },
+  "sha256": "ebc06b2c1b4d7429d19938e7c04656c0ab174350957dee2ac09dcdfaf1b9922a"
+}

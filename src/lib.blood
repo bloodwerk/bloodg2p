@@ -1,0 +1,10 @@
+namespace bloodg2p
+
+/// Library version exposed to embedders and the CLI.
+pub fn version() -> str {
+    "0.1.0"
+}
+
+test "version is present" {
+    assert version() == "0.1.0"
+}

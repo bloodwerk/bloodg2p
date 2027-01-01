@@ -1,0 +1,25 @@
+{
+  "num_symbols": 32,
+  "num_speakers": 1,
+  "audio": {"sample_rate": 22050},
+  "phoneme_type": "espeak",
+  "espeak": {"voice": "en-us"},
+  "language": "en-US",
+  "phoneme_id_map": {
+    "_": [0],
+    "^": [1],
+    "$": [2],
+    "h": [3],
+    "ɛ": [4],
+    "l": [5],
+    "o": [6],
+    "ʊ": [7],
+    " ": [8],
+    "!": [9],
+    "ˈ": [10],
+    "w": [11],
+    "ɜ": [12],
+    "ɹ": [13],
+    "d": [14]
+  }
+}

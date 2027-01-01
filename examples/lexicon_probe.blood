@@ -1,0 +1,54 @@
+namespace bloodg2p_lexicon_probe
+
+fn first_selector(value: bloodg2p.SelectorValue) -> str {
+    match value {
+        bloodg2p.SelectorValue.Null => "<null>".clone()
+        bloodg2p.SelectorValue.Text { value } => value.clone()
+        bloodg2p.SelectorValue.List { items } => {
+            if items.len() == 0u64 { "<null>".clone() } else { items[0].clone() }
+        }
+    }
+}
+
+fn normalized(value: bloodg2p.LexiconValue) -> str {
+    match value {
+        bloodg2p.LexiconValue.WordOnly => "<word-only>".clone()
+        bloodg2p.LexiconValue.Null => "<null>".clone()
+        bloodg2p.LexiconValue.Scalar { text } => text.clone()
+        bloodg2p.LexiconValue.Variants { items } => {
+            if items.len() == 0u64 { "<null>".clone() } else { items[0].clone() }
+        }
+        bloodg2p.LexiconValue.Tagged { entries } => {
+            if entries.len() == 0u64 { return "<null>".clone() }
+            let chosen = 0u64
+            for i in 0..entries.len() {
+                if entries[i].tag == "DEFAULT" { chosen = i; break }
+            }
+            first_selector(entries[chosen].selector)
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, bloodg2p.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() < 1u64 { return }
+        let reader = bloodg2p.G2LexReader.open(args[0])?
+        let out = std.text.Builder.new()
+        for i in 1..args.len() {
+            let word = args[i]
+            let value = reader.lookup(word)?
+            out.push_str(word)
+            out.push_str("\t")
+            if value is .Some(found) {
+                out.push_str(normalized(found))
+            } else {
+                out.push_str("<missing>")
+            }
+            out.push_str("\n")
+        }
+        let text = out.to_str()
+        let bytes = std.bytes.of_str(text)
+        std.sys.Stdio.write_out(bytes.view_of())?
+    }
+}

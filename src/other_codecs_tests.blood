@@ -1,0 +1,184 @@
+namespace bloodg2p
+
+fn parse_codec_ids(text: str) -> Vec<u64> fails { Error } {
+    let ids: Vec<u64> = Vec.new<u64>()
+    if text.is_empty() { return ids }
+    let parts = text.split(",")
+    for i in 0..parts.len() {
+        let value = std.num.parse_u64(parts[i]) catch {
+            _ => fail .InvalidConfiguration { detail: "fixture id is not an integer" }
+        }
+        ids.push(value)
+    }
+    ids
+}
+
+fn parse_codec_missing(text: str) -> Vec<str> {
+    let items: Vec<str> = Vec.new<str>()
+    if text.is_empty() { return items }
+    let parts = text.split(",")
+    for i in 0..parts.len() { items.push(parts[i].clone()) }
+    items
+}
+
+fn assert_same_ids(got: [u64], expected: [u64]) {
+    assert got.len() == expected.len()
+    for i in 0..expected.len() {
+        assert got[i] == expected[i]
+    }
+}
+
+test "Kitten, Inflect and Piper codecs match pinned reference golden cases" {
+    provide { std.sys.Host } {
+        let config = PiperVoiceConfig.from_json("tests/fixtures/piper/voice.json")?
+        let content = std.sys.Fs.read_text("tests/fixtures/codecs/golden.tsv")?
+        let lines = content.lines()
+        let checked = 0u64
+        for i in 0..lines.len() {
+            let line = lines[i]
+            if line.is_empty() || line.starts_with("#") { continue }
+            let parts = line.split("\t")
+            assert parts.len() == 5u64
+            let expected_ids = parse_codec_ids(parts[3])?
+            let expected_missing = parse_codec_missing(parts[4])
+            let profile = parts[0]
+            if profile == "kitten-v0.8" {
+                let result = encode_kitten_v08(parts[1])
+                assert result.profile == "kitten-v0.8"
+                assert_same_ids(result.ids.view_of(), expected_ids.view_of())
+                assert result.dropped_symbols.len() == expected_missing.len()
+                for k in 0..expected_missing.len() { assert result.dropped_symbols[k] == expected_missing[k] }
+                if expected_missing.len() == 0u64 { assert result.symbols == parts[2] }
+            } else if profile == "kitten-tts2-nano" || profile == "kitten-tts2-pico" || profile == "kitten-tts2-mini" {
+                let family = profile[12..profile.len()].clone()
+                let result = encode_kitten_tts2(parts[1], family, "en")?
+                assert result.profile == profile
+                assert_same_ids(result.ids.view_of(), expected_ids.view_of())
+                assert result.dropped_symbols.len() == expected_missing.len()
+                for k in 0..expected_missing.len() { assert result.dropped_symbols[k] == expected_missing[k] }
+                if expected_missing.len() == 0u64 { assert result.symbols == parts[2] }
+            } else if profile == "inflect-v2" {
+                let result = encode_inflect_v2(parts[1])?
+                assert result.profile == "inflect-v2"
+                assert result.symbols == parts[2]
+                assert_same_ids(result.ids.view_of(), expected_ids.view_of())
+            } else if profile == "piper" {
+                let result = encode_piper(parts[1], config, "warn")?
+                assert result.profile == "piper"
+                assert_same_ids(result.ids.view_of(), expected_ids.view_of())
+                assert result.dropped_symbols.len() == expected_missing.len()
+                for k in 0..expected_missing.len() { assert result.dropped_symbols[k] == expected_missing[k] }
+            } else {
+                fail Error.InvalidConfiguration { detail: "unknown golden codec profile" }
+            }
+            checked += 1u64
+        }
+        assert checked == 16u64
+    }
+}
+
+test "Kitten profiles, language validation and framing are explicit" {
+    let v08 = kitten_v08_profile()
+    assert v08.id == "kitten-v0.8"
+    assert v08.vocab_size == 178u64
+    assert v08.frame_prefix_id == 0u64
+    assert v08.frame_suffix_ids[0] == 10u64
+    assert v08.frame_suffix_ids[1] == 0u64
+    let nano = kitten_tts2_profile("nano", "en-US")?
+    assert nano.phonemizer_version == "v1"
+    assert nano.family == "nano"
+    let mini = kitten_tts2_profile("mini", "ja")?
+    assert mini.phonemizer_version == "v2"
+    let bad_family = try {
+        let _ = kitten_tts2_profile("huge", "en")?
+        false
+    } catch {
+        Error.InvalidConfiguration { .. } => true
+        _ => false
+    }
+    assert bad_family
+    let bad_language = try {
+        let _ = kitten_tts2_profile("nano", "ja")?
+        false
+    } catch {
+        Error.UnsupportedLanguage { language } => language == "ja"
+        _ => false
+    }
+    assert bad_language
+    let mini_fold = encode_kitten_tts2("g§", "mini", "en")?
+    assert mini_fold.symbols == "ɡ"
+    assert mini_fold.dropped_symbols.len() == 1u64
+    assert mini_fold.dropped_symbols[0] == "§"
+}
+
+test "Inflect strict inventory rejects unknown or empty symbols" {
+    let empty = try {
+        let _ = encode_inflect_v2("")?
+        false
+    } catch {
+        Error.InvalidConfiguration { .. } => true
+        _ => false
+    }
+    assert empty
+    let missing = try {
+        let _ = encode_inflect_v2("h§")?
+        false
+    } catch {
+        Error.UnsupportedSymbol { symbol } => symbol == "§"
+        _ => false
+    }
+    assert missing
+}
+
+test "Piper config, policies, text mode, sentences and raw blocks" {
+    provide { std.sys.Host } {
+        let config = PiperVoiceConfig.from_json("tests/fixtures/piper/voice.json")?
+        assert config.num_symbols == 32u64
+        assert config.num_speakers == 1u64
+        assert config.sample_rate == 22050u64
+        assert config.default_speaker_id == 0u64
+        assert config.phoneme_type == "espeak"
+        assert config.espeak_voice == "en-us"
+        assert config.source_language == "en-US"
+        assert !config.uses_text_mode()
+        let strict = try {
+            let _ = encode_piper("h§", config, "error")?
+            false
+        } catch {
+            Error.UnsupportedSymbol { symbol } => symbol == "§"
+            _ => false
+        }
+        assert strict
+        let ignored = encode_piper("h§", config, "ignore")?
+        assert ignored.dropped_symbols.len() == 1u64
+        assert ignored.diagnostics.len() == 0u64
+        let sentences: Vec<str> = Vec.new<str>()
+        sentences.push("hɛ!")
+        sentences.push("loʊ")
+        let framed = encode_piper_sentences(sentences.view_of(), config, "error")?
+        assert framed.sentences.len() == 2u64
+        assert framed.sentences[0].ids[0] == 1u64
+        assert framed.sentences[1].ids[0] == 1u64
+        assert framed.ids.len() == framed.sentences[0].ids.len() + framed.sentences[1].ids.len()
+
+        let text_mode = PiperVoiceConfig.from_json("tests/fixtures/piper/voice.json")?
+        text_mode.phoneme_type = "text"
+        assert text_mode.uses_text_mode()
+
+        let blocks = parse_piper_raw_blocks("Hello [[hɛloʊ]] world")
+        assert blocks.len() == 3u64
+        assert blocks[0].kind == .Text
+        assert blocks[0].value == "Hello "
+        assert blocks[1].kind == .Phonemes
+        assert blocks[1].value == "hɛloʊ"
+        assert blocks[2].kind == .Text
+        assert blocks[2].value == " world"
+        let unclosed = parse_piper_raw_blocks("a [[b")
+        assert unclosed.len() == 1u64
+        assert unclosed[0].kind == .Text
+        assert unclosed[0].value == "a [[b"
+        let lone_close = parse_piper_raw_blocks("a ]] b")
+        assert lone_close.len() == 1u64
+        assert lone_close[0].value == "a ]] b"
+    }
+}

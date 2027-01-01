@@ -1,0 +1,46 @@
+namespace bloodg2p
+
+/// Half-open UTF-8 byte offsets into unchanged prepared input.
+@derive(Copy, Eq, Show)
+pub struct Span {
+    pub start_byte: u64
+    pub end_byte: u64
+}
+
+pub fn Span.is_empty(span: Span) -> bool {
+    span.start_byte == span.end_byte
+}
+
+pub fn Span.len_bytes(span: Span) -> u64 {
+    span.end_byte - span.start_byte
+}
+
+/// Validates bounds, ordering, and code-point boundaries.
+pub fn validate_span(text: str, span: Span) fails { Error } {
+    if span.start_byte > span.end_byte || span.end_byte > text.len() {
+        fail .InvalidSpan { start: span.start_byte, end: span.end_byte }
+    }
+    if !text.is_char_boundary(span.start_byte) || !text.is_char_boundary(span.end_byte) {
+        fail .InvalidSpan { start: span.start_byte, end: span.end_byte }
+    }
+}
+
+/// Returns the unchanged source slice for a checked span.
+pub fn slice_span(text: str, span: Span) -> str fails { Error } {
+    validate_span(text, span)?
+    text[span.start_byte..span.end_byte]
+}
+
+/// Validates bytes as UTF-8, mapping byte offsets from the std validator.
+pub fn validate_utf8_bytes(bytes: [u8]) fails { Error } {
+    std.bytes.validate_utf8(bytes) catch {
+        std.Malformed { at } => fail .InvalidUtf8 { at: at }
+    }
+}
+
+/// Converts checked UTF-8 bytes into a Blood string.
+pub fn text_from_utf8(bytes: [u8]) -> str fails { Error } {
+    std.text.from_utf8_slice(bytes) catch {
+        std.Malformed { at } => fail .InvalidUtf8 { at: at }
+    }
+}

@@ -1,0 +1,14 @@
+{
+  "allow": [
+    "silent_catch",
+    "needless_clone",
+    "unwired_export",
+    "swappable_str_params",
+    "unused_fails",
+    "unused_local",
+    "clone_in_loop",
+    "manual_for_else",
+    "conditional_assert",
+    "shadowed_param"
+  ]
+}

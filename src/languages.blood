@@ -1,0 +1,641 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct HeteronymDecision {
+    pub word: str
+    pub ipa: str
+    pub reason: str
+    pub rule_id: str
+}
+
+fn scalar_vec(text: str) -> Vec<u32> {
+    let values: Vec<u32> = Vec.new<u32>()
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let cp: u32 = decoded.c
+        values.push(cp)
+        at += decoded.len
+    }
+    values
+}
+
+fn chunk_matches(chars: [u32], at: u64, literal: str) -> bool {
+    let lit = scalar_vec(literal)
+    if at + lit.len() > chars.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if chars[at + i] != lit[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn remaining_equals(chars: [u32], start: u64, literal: str) -> bool {
+    let lit = scalar_vec(literal)
+    if chars.len() - start != lit.len() {
+        return false
+    }
+    for i in 0..lit.len() {
+        if chars[start + i] != lit[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn chunk_text(chars: [u32], at: u64, length: u64) -> str {
+    let builder = std.text.Builder.new()
+    for i in 0..length {
+        let _ = builder.push_scalar(chars[at + i])
+    }
+    builder.to_str()
+}
+
+fn is_german_front_context(cp: u32) -> bool {
+    cp == 105u32 || cp == 101u32 || cp == 0xE4u32 || cp == 0xF6u32 || cp == 0xFCu32
+        || cp == 121u32 || cp == 108u32 || cp == 110u32 || cp == 114u32
+}
+
+fn is_german_vowel(cp: u32) -> bool {
+    cp == 97u32 || cp == 101u32 || cp == 105u32 || cp == 111u32 || cp == 117u32
+        || cp == 0xE4u32 || cp == 0xF6u32 || cp == 0xFCu32
+}
+
+fn is_german_consonant(cp: u32) -> bool {
+    cp == 98u32 || cp == 99u32 || cp == 100u32 || cp == 102u32 || cp == 103u32
+        || cp == 104u32 || cp == 106u32 || cp == 107u32 || cp == 108u32 || cp == 109u32
+        || cp == 110u32 || cp == 112u32 || cp == 113u32 || cp == 114u32 || cp == 115u32
+        || cp == 116u32 || cp == 118u32 || cp == 119u32 || cp == 120u32 || cp == 122u32
+}
+
+fn german_lower(cp: u32) -> u32 {
+    if cp >= 65u32 && cp <= 90u32 { return cp + 32u32 }
+    if cp == 0xC4u32 { return 0xE4u32 }
+    if cp == 0xD6u32 { return 0xF6u32 }
+    if cp == 0xDCu32 { return 0xFCu32 }
+    cp
+}
+
+fn german_chunk_ipa(chunk: str) -> Option<str> {
+    if chunk == "aa" { return .Some("aː") }
+    if chunk == "ee" { return .Some("eː") }
+    if chunk == "ie" { return .Some("iː") }
+    if chunk == "oo" { return .Some("oː") }
+    if chunk == "uh" { return .Some("uː") }
+    if chunk == "äh" { return .Some("ɛː") }
+    if chunk == "öh" { return .Some("øː") }
+    if chunk == "üh" { return .Some("yː") }
+    if chunk == "ah" { return .Some("aː") }
+    if chunk == "eh" { return .Some("eː") }
+    if chunk == "ih" { return .Some("iː") }
+    if chunk == "oh" { return .Some("oː") }
+    if chunk == "ei" || chunk == "ai" || chunk == "ey" || chunk == "ay" { return .Some("aɪ") }
+    if chunk == "au" { return .Some("aʊ") }
+    if chunk == "eu" || chunk == "äu" { return .Some("ɔʏ") }
+    if chunk == "b" { return .Some("b") }
+    if chunk == "c" { return .Some("k") }
+    if chunk == "d" { return .Some("d") }
+    if chunk == "f" { return .Some("f") }
+    if chunk == "g" { return .Some("ɡ") }
+    if chunk == "h" { return .Some("h") }
+    if chunk == "j" { return .Some("j") }
+    if chunk == "k" { return .Some("k") }
+    if chunk == "l" { return .Some("l") }
+    if chunk == "m" { return .Some("m") }
+    if chunk == "n" { return .Some("n") }
+    if chunk == "p" { return .Some("p") }
+    if chunk == "q" { return .Some("k") }
+    if chunk == "r" { return .Some("ʁ") }
+    if chunk == "s" { return .Some("z") }
+    if chunk == "t" { return .Some("t") }
+    if chunk == "v" { return .Some("f") }
+    if chunk == "w" { return .Some("v") }
+    if chunk == "x" { return .Some("ks") }
+    if chunk == "z" { return .Some("ʦ") }
+    if chunk == "ß" { return .Some("s") }
+    if chunk == "ch" { return .Some("x") }
+    if chunk == "ck" { return .Some("k") }
+    if chunk == "dt" { return .Some("t") }
+    if chunk == "ng" { return .Some("ŋ") }
+    if chunk == "nk" { return .Some("ŋk") }
+    if chunk == "ph" { return .Some("f") }
+    if chunk == "pf" { return .Some("pf") }
+    if chunk == "qu" { return .Some("kv") }
+    if chunk == "sch" { return .Some("ʃ") }
+    if chunk == "sp" { return .Some("ʃp") }
+    if chunk == "st" { return .Some("ʃt") }
+    if chunk == "ss" { return .Some("s") }
+    if chunk == "th" { return .Some("t") }
+    if chunk == "tz" { return .Some("ʦ") }
+    if chunk == "tsch" { return .Some("ʧ") }
+    if chunk == "dsch" { return .Some("ʤ") }
+    if chunk == "chs" { return .Some("ks") }
+    .None
+}
+
+fn german_long_vowel(cp: u32) -> Option<str> {
+    if cp == 97u32 { return .Some("aː") }
+    if cp == 101u32 { return .Some("eː") }
+    if cp == 105u32 { return .Some("iː") }
+    if cp == 111u32 { return .Some("oː") }
+    if cp == 117u32 { return .Some("uː") }
+    if cp == 0xE4u32 { return .Some("ɛː") }
+    if cp == 0xF6u32 { return .Some("øː") }
+    if cp == 0xFCu32 { return .Some("yː") }
+    .None
+}
+
+fn german_short_vowel(cp: u32) -> Option<str> {
+    if cp == 97u32 { return .Some("a") }
+    if cp == 101u32 { return .Some("ɛ") }
+    if cp == 105u32 { return .Some("ɪ") }
+    if cp == 111u32 { return .Some("ɔ") }
+    if cp == 117u32 { return .Some("ʊ") }
+    if cp == 0xE4u32 { return .Some("ɛ") }
+    if cp == 0xF6u32 { return .Some("œ") }
+    if cp == 0xFCu32 { return .Some("ʏ") }
+    .None
+}
+
+fn german_vowel_phoneme(chars: [u32], pos: u64, cp: u32) -> str {
+    let remaining = chars.len() - (pos + 1u64)
+    let start = pos + 1u64
+    if cp == 101u32 {
+        if remaining == 0u64 { return "ə" }
+        if remaining_equals(chars, start, "n") || remaining_equals(chars, start, "l")
+            || remaining_equals(chars, start, "r") || remaining_equals(chars, start, "m")
+            || remaining_equals(chars, start, "ns") || remaining_equals(chars, start, "ln")
+            || remaining_equals(chars, start, "rn") || remaining_equals(chars, start, "ls")
+            || remaining_equals(chars, start, "rs") {
+            return "ə"
+        }
+        if pos > 0u64 && (remaining_equals(chars, start, "nd")
+            || remaining_equals(chars, start, "nt") || remaining_equals(chars, start, "ns")) {
+            return "ə"
+        }
+    }
+    if remaining > 0u64 && chars[start] == 104u32
+        && (remaining == 1u64 || is_german_vowel(chars[start + 1u64])) {
+        return german_long_vowel(cp) ?? german_short_vowel(cp) ?? ""
+    }
+    if remaining == 0u64 {
+        return german_short_vowel(cp) ?? ""
+    }
+    if remaining == 1u64 && is_german_consonant(chars[start]) {
+        return german_long_vowel(cp) ?? german_short_vowel(cp) ?? ""
+    }
+    if remaining >= 2u64 && (chunk_matches(chars, start, "ch") || chunk_matches(chars, start, "ß")) {
+        return german_long_vowel(cp) ?? german_short_vowel(cp) ?? ""
+    }
+    if remaining >= 2u64 && is_german_consonant(chars[start])
+        && chars[start] != 99u32 && chars[start] != 107u32
+        && is_german_vowel(chars[start + 1u64])
+        && !chunk_matches(chars, start, "sch") {
+        return german_long_vowel(cp) ?? german_short_vowel(cp) ?? ""
+    }
+    if remaining >= 2u64 && is_german_consonant(chars[start])
+        && is_german_consonant(chars[start + 1u64]) {
+        return german_short_vowel(cp) ?? ""
+    }
+    german_short_vowel(cp) ?? ""
+}
+
+fn german_phoneme_is_vowel(value: str) -> bool {
+    if value == "a" || value == "aː" || value == "e" || value == "eː" || value == "ɛ"
+        || value == "ɛː" || value == "i" || value == "iː" || value == "ɪ" || value == "o"
+        || value == "oː" || value == "ɔ" || value == "u" || value == "uː" || value == "ʊ"
+        || value == "y" || value == "yː" || value == "ʏ" || value == "ø" || value == "øː"
+        || value == "œ" || value == "ə" || value == "ɐ" || value == "aɪ" || value == "aʊ"
+        || value == "ɔʏ" {
+        return true
+    }
+    false
+}
+
+fn german_devoice(phone: str) -> str {
+    if phone == "b" { return "p" }
+    if phone == "d" { return "t" }
+    if phone == "g" || phone == "ɡ" { return "k" }
+    if phone == "v" { return "f" }
+    if phone == "z" { return "s" }
+    if phone == "ʒ" { return "ʃ" }
+    phone.clone()
+}
+
+fn apply_german_final_devoicing(phones: Vec<str>) -> str {
+    let last_vowel: i64 = -1i64
+    let i = phones.len()
+    while i > 0u64 {
+        i -= 1u64
+        if german_phoneme_is_vowel(phones[i]) {
+            last_vowel = i.to_i64()
+            break
+        }
+    }
+    let start = if last_vowel < 0i64 { 0u64 } else { (last_vowel + 1i64).to_u64() }
+    let out = std.text.Builder.new()
+    for index in 0..phones.len() {
+        if index >= start {
+            out.push_str(german_devoice(phones[index]))
+        } else {
+            out.push_str(phones[index])
+        }
+    }
+    out.to_str()
+}
+
+/// Narrow but real port of KokoroG2P's German rule fallback. It intentionally
+/// implements the upstream algorithm's narrow known behavior, including its
+/// stress-free output and simple vowel length heuristics.
+pub fn german_word_to_phonemes(word: str) -> Option<str> {
+    let raw = scalar_vec(word)
+    if raw.len() == 0u64 { return .None }
+    let chars: Vec<u32> = Vec.with_capacity(raw.len())
+    let has_alpha = false
+    for i in 0..raw.len() {
+        let cp = german_lower(raw[i])
+        chars.push(cp)
+        if cp >= 97u32 && cp <= 122u32 { has_alpha = true }
+        if cp == 0xE4u32 || cp == 0xF6u32 || cp == 0xFCu32 || cp == 0xDFu32 { has_alpha = true }
+    }
+    if !has_alpha { return .None }
+    let phones: Vec<str> = Vec.new<str>()
+    let n = chars.len()
+    let i = 0u64
+    while i < n {
+        let matched = false
+        // Explicit descending lengths avoid reverse ranges.
+        let length = 4u64
+        while !matched && length >= 2u64 {
+            if i + length <= n {
+                let chunk = chunk_text(chars.view_of(), i, length)
+                if chunk == "ch" && length == 2u64 {
+                    if i == 0u64 {
+                        phones.push("ç")
+                    } else if is_german_front_context(chars[i - 1u64]) {
+                        phones.push("ç")
+                    } else {
+                        phones.push("x")
+                    }
+                    i += 2u64
+                    matched = true
+                } else if chunk == "sp" || chunk == "st" {
+                    if i == 0u64 {
+                        phones.push("ʃ")
+                        phones.push(chunk_text(chars.view_of(), i + 1u64, 1u64))
+                        i += 2u64
+                        matched = true
+                    }
+                } else if chunk == "ig" && i + 2u64 == n {
+                    phones.push("ɪ")
+                    phones.push("ç")
+                    i += 2u64
+                    matched = true
+                } else {
+                    let ipa = german_chunk_ipa(chunk)
+                    if ipa is .Some(value) {
+                        phones.push(value)
+                        i += length
+                        matched = true
+                    }
+                }
+            }
+            if length == 2u64 { break }
+            length -= 1u64
+        }
+        if matched { continue }
+        let cp = chars[i]
+        if is_german_vowel(cp) {
+            phones.push(german_vowel_phoneme(chars.view_of(), i, cp))
+            i += 1u64
+            continue
+        }
+        if cp == 115u32 {
+            if i == n - 1u64 || (i + 1u64 < n && (chars[i + 1u64] == 112u32
+                || chars[i + 1u64] == 116u32 || chars[i + 1u64] == 107u32)) {
+                phones.push("s")
+            } else {
+                phones.push("z")
+            }
+            i += 1u64
+            continue
+        }
+        if cp == 118u32 {
+            phones.push("f")
+            i += 1u64
+            continue
+        }
+        if cp == 114u32 {
+            phones.push("ʁ")
+            i += 1u64
+            continue
+        }
+        let chunk = chunk_text(chars.view_of(), i, 1u64)
+        let mapped = german_chunk_ipa(chunk)
+        if mapped is .Some(value) {
+            phones.push(value)
+        } else if (cp >= 97u32 && cp <= 122u32) || (cp >= 0xC0u32 && cp <= 0xFFu32) {
+            phones.push(chunk)
+        }
+        i += 1u64
+    }
+    .Some(apply_german_final_devoicing(phones))
+}
+
+fn is_ascii_vowel_letter(cp: u32) -> bool {
+    cp == 97u32 || cp == 101u32 || cp == 105u32 || cp == 111u32 || cp == 117u32
+}
+
+fn english_long_vowel(cp: u32) -> str {
+    if cp == 97u32 { return "eɪ" }
+    if cp == 101u32 { return "i" }
+    if cp == 105u32 { return "aɪ" }
+    if cp == 111u32 { return "oʊ" }
+    if cp == 117u32 { return "u" }
+    ""
+}
+
+fn english_short_vowel(cp: u32) -> str {
+    if cp == 97u32 { return "æ" }
+    if cp == 101u32 { return "ɛ" }
+    if cp == 105u32 { return "ɪ" }
+    if cp == 111u32 { return "ɑ" }
+    if cp == 117u32 { return "ʌ" }
+    ""
+}
+
+fn english_consonant(cp: u32) -> str {
+    if cp == 98u32 { return "b" }
+    if cp == 99u32 { return "k" }
+    if cp == 100u32 { return "d" }
+    if cp == 102u32 { return "f" }
+    if cp == 103u32 { return "ɡ" }
+    if cp == 104u32 { return "h" }
+    if cp == 106u32 { return "dʒ" }
+    if cp == 107u32 { return "k" }
+    if cp == 108u32 { return "l" }
+    if cp == 109u32 { return "m" }
+    if cp == 110u32 { return "n" }
+    if cp == 112u32 { return "p" }
+    if cp == 113u32 { return "k" }
+    if cp == 114u32 { return "ɹ" }
+    if cp == 115u32 { return "s" }
+    if cp == 116u32 { return "t" }
+    if cp == 118u32 { return "v" }
+    if cp == 119u32 { return "w" }
+    if cp == 120u32 { return "ks" }
+    if cp == 121u32 { return "j" }
+    if cp == 122u32 { return "z" }
+    ""
+}
+
+/// Narrow native English rule fallback. It is intentionally marked as a
+/// limited rule set (ASCII letters, basic digraphs and silent-e) and never
+/// claims full English coverage or reference parity without a lexicon.
+pub fn english_word_to_phonemes(word: str) -> Option<str> {
+    let chars: Vec<u32> = Vec.new<u32>()
+    let at = 0u64
+    while at < word.len() {
+        let decoded = std.text.decode_char(word, at)
+        let cp: u32 = decoded.c
+        let lower = if cp >= 65u32 && cp <= 90u32 { cp + 32u32 } else { cp }
+        if lower < 97u32 || lower > 122u32 {
+            return .None
+        }
+        chars.push(lower)
+        at += decoded.len
+    }
+    if chars.len() == 0u64 { return .None }
+    let out = std.text.Builder.new()
+    let n = chars.len()
+    let i = 0u64
+    while i < n {
+        let cp = chars[i]
+        if i + 1u64 < n {
+            let c1 = chars[i + 1u64]
+            if cp == 115u32 && c1 == 104u32 { out.push_str("ʃ"); i += 2u64; continue }
+            if cp == 99u32 && c1 == 104u32 { out.push_str("tʃ"); i += 2u64; continue }
+            if cp == 116u32 && c1 == 104u32 { out.push_str("θ"); i += 2u64; continue }
+            if cp == 112u32 && c1 == 104u32 { out.push_str("f"); i += 2u64; continue }
+            if cp == 110u32 && c1 == 103u32 { out.push_str("ŋ"); i += 2u64; continue }
+            if cp == 99u32 && c1 == 107u32 { out.push_str("k"); i += 2u64; continue }
+            if cp == 113u32 && c1 == 117u32 { out.push_str("kw"); i += 2u64; continue }
+            if cp == 119u32 && c1 == 104u32 { out.push_str("w"); i += 2u64; continue }
+            if cp == 103u32 && c1 == 104u32 { i += 2u64; continue }
+            if (cp == 101u32 && c1 == 101u32) || (cp == 101u32 && c1 == 97u32) {
+                out.push_str("i"); i += 2u64; continue
+            }
+            if (cp == 97u32 && c1 == 105u32) || (cp == 97u32 && c1 == 121u32) {
+                out.push_str("eɪ"); i += 2u64; continue
+            }
+            if cp == 111u32 && c1 == 111u32 { out.push_str("ʊ"); i += 2u64; continue }
+            if (cp == 111u32 && c1 == 117u32) || (cp == 111u32 && c1 == 119u32) {
+                out.push_str("aʊ"); i += 2u64; continue
+            }
+            if (cp == 111u32 && c1 == 105u32) || (cp == 111u32 && c1 == 121u32) {
+                out.push_str("ɔɪ"); i += 2u64; continue
+            }
+        }
+        if is_ascii_vowel_letter(cp) {
+            if cp == 101u32 && i + 1u64 == n { i += 1u64; continue }
+            if i + 2u64 < n && chars[i + 2u64] == 101u32 && i + 3u64 == n {
+                out.push_str(english_long_vowel(cp))
+                i += 1u64
+                continue
+            }
+            out.push_str(english_short_vowel(cp))
+            i += 1u64
+            continue
+        }
+        if cp == 121u32 && (i + 1u64 == n || (i > 0u64 && is_ascii_vowel_letter(chars[i - 1u64]))) {
+            out.push_str("i")
+            i += 1u64
+            continue
+        }
+        out.push_str(english_consonant(cp))
+        i += 1u64
+    }
+    .Some(out.to_str())
+}
+
+fn context_words(text: str) -> Vec<str> {
+    let words: Vec<str> = Vec.new<str>()
+    let current = std.text.Builder.new()
+    let at = 0u64
+    while at < text.len() {
+        let byte = text.byte(at)
+        let is_word_byte = (byte >= 48u8 && byte <= 57u8) || (byte >= 65u8 && byte <= 90u8)
+            || (byte >= 97u8 && byte <= 122u8) || byte == 39u8
+        if is_word_byte {
+            let lower = if byte >= 65u8 && byte <= 90u8 { byte + 32u8 } else { byte }
+            current.push_byte(lower)
+        } else if current.len() > 0u64 {
+            words.push(current.to_str())
+            current.clear()
+        }
+        at += 1u64
+    }
+    if current.len() > 0u64 {
+        words.push(current.to_str())
+    }
+    words
+}
+
+fn first_is(words: [str], value: str) -> bool {
+    words.len() > 0u64 && words[0] == value
+}
+
+fn first_in(words: [str], set: str) -> bool {
+    if words.len() == 0u64 { return false }
+    let list = context_words(set)
+    let head = words[0]
+    for i in 0..list.len() {
+        if list[i] == head { return true }
+    }
+    false
+}
+
+fn last_in(words: [str], set: str) -> bool {
+    if words.len() == 0u64 { return false }
+    let list = context_words(set)
+    let tail = words[words.len() - 1u64]
+    for i in 0..list.len() {
+        if list[i] == tail { return true }
+    }
+    false
+}
+
+fn any_in(words: [str], set: str) -> bool {
+    let list = context_words(set)
+    for i in 0..words.len() {
+        for j in 0..list.len() {
+            if words[i] == list[j] { return true }
+        }
+    }
+    false
+}
+
+fn right_within(words: [str], count: u64, set: str) -> bool {
+    let limit = if words.len() < count { words.len() } else { count }
+    let list = context_words(set)
+    for i in 0..limit {
+        for j in 0..list.len() {
+            if words[i] == list[j] { return true }
+        }
+    }
+    false
+}
+
+fn left_within(words: [str], count: u64, set: str) -> bool {
+    let limit = if words.len() < count { words.len() } else { count }
+    let list = context_words(set)
+    for offset in 0..limit {
+        let index = words.len() - 1u64 - offset
+        for j in 0..list.len() {
+            if words[index] == list[j] { return true }
+        }
+    }
+    false
+}
+
+fn heteronym_decision(move word: str, move ipa: str, move reason: str,
+    move rule_id: str) -> HeteronymDecision {
+    HeteronymDecision { word, ipa, reason, rule_id }
+}
+
+/// Deterministic contextual readings for the reference's narrow English
+/// heteronym set. Ambiguous or unknown contexts return `.None`.
+pub fn resolve_english_heteronym(surface: str, left_context: str, right_context: str)
+    -> Option<HeteronymDecision> {
+    let word = std.text.ascii_lower_str(surface)
+    let left = context_words(left_context)
+    let right = context_words(right_context)
+    let left_seen: Vec<str> = Vec.new<str>()
+    let start = if left.len() > 6u64 { left.len() - 6u64 } else { 0u64 }
+    for i in start..left.len() { left_seen.push(left[i].clone()) }
+    let right_seen: Vec<str> = Vec.new<str>()
+    let count = if right.len() > 6u64 { 6u64 } else { right.len() }
+    for i in 0..count { right_seen.push(right[i].clone()) }
+
+    if word == "minute" {
+        if right_seen.len() > 0u64 && first_in(right_seen, "later ago after before past") {
+            return .Some(heteronym_decision(surface.clone(), "ˈmɪnɪt",
+                "A time adverbial selects the unit-of-time reading.", "minute.time-unit"))
+        }
+        if first_in(right_seen, "crack difference detail amount particle fraction trace change mark") {
+            return .Some(heteronym_decision(surface.clone(), "maɪˈnuːt",
+                "A tiny-object noun selects the extremely-small adjective.", "minute.tiny-adjective"))
+        }
+    }
+    if word == "bow" {
+        if left_within(left_seen, 4u64, "polite gesture courtesy") {
+            return .Some(heteronym_decision(surface.clone(), "baʊ",
+                "Polite etiquette selects the gesture sense.", "bow.gesture"))
+        }
+        if any_in(left_seen, "hunting archer's weapon") || right_within(right_seen, 5u64, "arrow string weapon hunting") {
+            return .Some(heteronym_decision(surface.clone(), "boʊ",
+                "Hunting or weapon context selects the archery sense.", "bow.weapon"))
+        }
+    }
+    if word == "bass" {
+        if any_in(left_seen, "drawing fish fishing caught river") || right_within(right_seen, 5u64, "fish swam caught river") {
+            return .Some(heteronym_decision(surface.clone(), "bæs",
+                "Fish or fishing context selects the animal sense.", "bass.fish"))
+        }
+        if right_within(right_seen, 5u64, "player guitar drums instrument music") || any_in(left_seen, "musical music band instrument") {
+            return .Some(heteronym_decision(surface.clone(), "beɪs",
+                "Music or instrument context selects the musical sense.", "bass.music"))
+        }
+    }
+    if word == "lead" {
+        if first_in(right_seen, "weight pipe metal pencil bullet ingot") {
+            return .Some(heteronym_decision(surface.clone(), "lɛd",
+                "A metal-object complement selects the element pronunciation.", "lead.metal"))
+        }
+        if first_in(right_seen, "actor role singer character performer") {
+            return .Some(heteronym_decision(surface.clone(), "liːd",
+                "A principal-role complement selects the leadership pronunciation.", "lead.principal"))
+        }
+    }
+    if word == "does" {
+        if last_in(left_seen, "several many few those these herd") {
+            return .Some(heteronym_decision(surface.clone(), "doʊz",
+                "A plural quantifier selects the female-deer reading.", "does.deer"))
+        }
+        if first_in(right_seen, "that this he she it they you we") {
+            return .Some(heteronym_decision(surface.clone(), "dʌz",
+                "A following subject pronoun selects the auxiliary verb.", "does.auxiliary"))
+        }
+    }
+    if word == "refuse" {
+        if last_in(left_seen, "all some the household industrial")
+            || first_in(right_seen, "should must is was were behind everywhere") {
+            return .Some(heteronym_decision(surface.clone(), "ˈrɛfjuːs",
+                "Determiner or predicate context selects the waste noun.", "refuse.waste-noun"))
+        }
+        if last_in(left_seen, "could can will would may might must should to") {
+            return .Some(heteronym_decision(surface.clone(), "rɪˈfjuːz",
+                "A modal or infinitive marker selects the verb.", "refuse.verb"))
+        }
+    }
+    if word == "learned" {
+        if first_in(right_seen, "professor scholar expert historian student colleague reader") {
+            return .Some(heteronym_decision(surface.clone(), "ˈlɝnɪd",
+                "A scholarly person noun selects the two-syllable adjective.", "learned.scholarly-adjective"))
+        }
+        let contracted = last_in(left_seen, "had has have i'd you'd he'd she'd we'd they'd")
+        let split = left_seen.len() > 1u64
+            && (left_seen[left_seen.len() - 1u64] == "d" || left_seen[left_seen.len() - 1u64] == "'d")
+            && (left_seen[left_seen.len() - 2u64] == "i" || left_seen[left_seen.len() - 2u64] == "you"
+                || left_seen[left_seen.len() - 2u64] == "he" || left_seen[left_seen.len() - 2u64] == "she"
+                || left_seen[left_seen.len() - 2u64] == "we" || left_seen[left_seen.len() - 2u64] == "they")
+        if contracted || split {
+            return .Some(heteronym_decision(surface.clone(), "lɝnd",
+                "A perfect auxiliary selects the past participle.", "learned.past-participle"))
+        }
+    }
+    .None
+}

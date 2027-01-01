@@ -1,0 +1,31 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct CodecDiagnostic {
+    pub profile: str
+    pub kind: str
+    pub symbol: str
+    pub message: str
+}
+
+@derive(Eq, Show)
+pub struct EncodedSentence {
+    pub text: str
+    pub ids: Vec<u64>
+}
+
+/// Model-facing result. Linguistic pronunciation stays in `Pronunciation` and
+/// `Result`; this record only contains profile conversion, IDs and diagnostics.
+@derive(Eq, Show)
+pub struct EncodedResult {
+    pub profile: str
+    pub symbols: str
+    pub ids: Vec<u64>
+    pub sentences: Vec<EncodedSentence>
+    pub dropped_symbols: Vec<str>
+    pub diagnostics: Vec<CodecDiagnostic>
+}
+
+pub fn EncodedResult.has_dropped(result: EncodedResult) -> bool {
+    result.dropped_symbols.len() > 0u64
+}

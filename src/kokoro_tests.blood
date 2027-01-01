@@ -1,0 +1,114 @@
+namespace bloodg2p
+
+fn parse_ids(text: str) -> Vec<u64> fails { Error } {
+    let ids: Vec<u64> = Vec.new<u64>()
+    if text.is_empty() { return ids }
+    let parts = text.split(",")
+    for i in 0..parts.len() {
+        let value = std.num.parse_u64(parts[i]) catch {
+            _ => fail .InvalidConfiguration { detail: "fixture id is not an integer" }
+        }
+        ids.push(value)
+    }
+    ids
+}
+
+test "Kokoro v1.0 codec matches pinned Python golden fixture" {
+    provide { std.sys.Host } {
+        let content = std.sys.Fs.read_text("tests/fixtures/kokoro/golden.tsv")?
+        let lines = content.lines()
+        let checked = 0u64
+        for i in 0..lines.len() {
+            let line = lines[i]
+            if line.is_empty() || line.starts_with("#") { continue }
+            let parts = line.split("\t")
+            assert parts.len() == 5u64
+            let british = parts[1] == "true"
+            let encoded = encode_kokoro_1_0(parts[2], parts[0], british)?
+            let expected = parse_ids(parts[4])?
+            assert encoded.profile == "kokoro-1.0"
+            assert encoded.ids.len() == expected.len()
+            for k in 0..expected.len() {
+                assert encoded.ids[k] == expected[k]
+            }
+            if parts[0] == "ipa" {
+                assert encoded.symbols == parts[3]
+                assert decode_kokoro_ids(encoded.ids.view_of()) == parts[3]
+            }
+            checked += 1u64
+        }
+        assert checked == 16u64
+    }
+}
+
+test "Kokoro profile metadata and unknown-symbol diagnostics" {
+    let profile = kokoro_1_0_profile()
+    assert profile.id == "kokoro-1.0"
+    assert profile.model == "Kokoro-82M-v1.0"
+    assert profile.vocab_size == 178u64
+    assert profile.pad_id == 0u64
+    assert profile.source_alphabets.contains("ipa")
+    assert profile.source_alphabets.contains("kokoro-ipa")
+    let encoded = encode_kokoro_1_0("x§y", "kokoro-ipa", false)?
+    assert encoded.ids.len() == 2u64
+    assert encoded.ids[0] == 66u64
+    assert encoded.ids[1] == 67u64
+    assert encoded.symbols == "xy"
+    assert encoded.dropped_symbols.len() == 1u64
+    assert encoded.dropped_symbols[0] == "§"
+    assert encoded.diagnostics.len() == 1u64
+    assert encoded.diagnostics[0].kind == "dropped_symbol"
+    assert encoded.diagnostics[0].symbol == "§"
+    assert encoded.has_dropped()
+    let unsupported = try {
+        let _ = encode_kokoro_1_0("abc", "espeak", false)?
+        false
+    } catch {
+        Error.UnsupportedAlphabet { alphabet } => alphabet == "espeak"
+        _ => false
+    }
+    assert unsupported
+}
+
+test "Kokoro sentence frames preserve punctuation and surrogates" {
+    let encoded = encode_kokoro_1_0("hˈɛlO wˈɜɹld! next", "kokoro-ipa", false)?
+    assert encoded.sentences.len() == 2u64
+    assert encoded.sentences[0].text == "hˈɛlO wˈɜɹld!"
+    assert encoded.sentences[1].text == " next"
+    assert encoded.sentences[0].ids.len() == 13u64
+    assert encoded.sentences[1].ids.len() == 5u64
+}
+
+test "Kokoro conversion composes with engine overrides and mixed-language spans" {
+    let engine = Engine.new(EngineConfig.default())
+    let request = Request.new("cat welt", "en-US")
+    request.policy.allow("de-DE")?
+    request.spans.push(LanguageSpan {
+        span: Span { start_byte: 4u64, end_byte: 8u64 }
+        language: "de-DE"
+    })
+    request.overrides.push(SpanOverride {
+        span: Span { start_byte: 0u64, end_byte: 3u64 }
+        symbols: "tʃɪp"
+        alphabet: "ipa"
+    })
+    let result = engine.phonemize_prepared(request)?
+    let combined = std.text.Builder.new()
+    combined.push_str(result.items[0].pronunciation.symbols)
+    combined.push_str(" ")
+    combined.push_str(result.items[2].pronunciation.symbols)
+    let encoded = encode_kokoro_1_0(combined.to_str(), "ipa", false)?
+    assert encoded.symbols == "ʧɪpvɛlt"
+    let expected: Vec<u64> = Vec.new<u64>()
+    expected.push(133u64)
+    expected.push(102u64)
+    expected.push(58u64)
+    expected.push(64u64)
+    expected.push(86u64)
+    expected.push(54u64)
+    expected.push(62u64)
+    assert encoded.ids.len() == expected.len()
+    for i in 0..expected.len() {
+        assert encoded.ids[i] == expected[i]
+    }
+}

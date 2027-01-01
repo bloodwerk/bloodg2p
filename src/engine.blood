@@ -1,0 +1,365 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct Diagnostic {
+    pub code: str
+    pub message: str
+    pub span: Span
+}
+
+@derive(Eq, Show)
+pub struct ProviderConfig {
+    pub name: str
+    pub version: str
+    pub executable: str
+    pub voice: str
+}
+
+@derive(Eq, Show)
+pub struct EngineConfig {
+    pub tag: str = "DEFAULT"
+    pub alphabet: str = "ipa"
+    pub use_native_rules: bool = true
+    pub strict_unresolved: bool = false
+    pub provider: Option<ProviderConfig> = .None
+    pub max_input_bytes: u64 = 1048576u64
+}
+
+pub fn EngineConfig.default() -> EngineConfig {
+    EngineConfig {
+        tag: "DEFAULT"
+        alphabet: "ipa"
+        use_native_rules: true
+        strict_unresolved: false
+        provider: .None
+        max_input_bytes: 1048576u64
+    }
+}
+
+@derive(Eq, Show)
+pub struct Request {
+    pub text: str
+    pub policy: RoutePolicy
+    pub spans: Vec<LanguageSpan>
+    pub overrides: Vec<SpanOverride>
+    pub annotations: Vec<SpanAnnotation>
+    pub tag: str
+    pub alphabet: str
+}
+
+pub fn Request.new(move text: str, move default_language: str) -> Request {
+    Request {
+        text
+        policy: RoutePolicy.new(default_language)
+        spans: Vec.new<LanguageSpan>()
+        overrides: Vec.new<SpanOverride>()
+        annotations: Vec.new<SpanAnnotation>()
+        tag: "DEFAULT"
+        alphabet: "ipa"
+    }
+}
+
+@derive(Eq, Show)
+pub struct PronouncedToken {
+    pub token: Token
+    pub language: str
+    pub status: ResolutionStatus
+    pub source: str
+    pub pronunciation: Pronunciation
+    pub trace: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct Result {
+    pub text: str
+    pub tokens: Vec<Token>
+    pub pronunciations: Vec<Pronunciation>
+    pub items: Vec<PronouncedToken>
+    pub diagnostics: Vec<Diagnostic>
+    pub trace: Vec<str>
+}
+
+pub fn Result.unresolved_count(result: Result) -> u64 {
+    let count = 0u64
+    for i in 0..result.items.len() {
+        if result.items[i].status != .Found {
+            count += 1u64
+        }
+    }
+    count
+}
+
+pub fn Result.plain_symbols(result: Result) -> str {
+    let builder = std.text.Builder.new()
+    for i in 0..result.items.len() {
+        builder.push_str(result.items[i].pronunciation.symbols)
+    }
+    builder.to_str()
+}
+
+pub struct Engine {
+    pub config: EngineConfig
+    pub lexicon: LayeredLexicon
+}
+
+pub fn Engine.new(move config: EngineConfig) -> Engine {
+    Engine { config, lexicon: LayeredLexicon.new() }
+}
+
+pub fn Engine.with_lexicon(move config: EngineConfig, move lexicon: LayeredLexicon)
+    -> Engine {
+    Engine { config, lexicon }
+}
+
+fn join_trace(trace: [str]) -> str {
+    let builder = std.text.Builder.new()
+    for i in 0..trace.len() {
+        if i > 0u64 { builder.push_str("; ") }
+        builder.push_str(trace[i])
+    }
+    builder.to_str()
+}
+
+fn context_window(tokens: [Token], source: str, index: u64, right: bool, limit: u64)
+    -> str {
+    let words: Vec<str> = Vec.new<str>()
+    if right {
+        let i = index + 1u64
+        while i < tokens.len() && words.len() < limit {
+            if tokens[i].kind == .Word {
+                let text = slice_span(source, tokens[i].span) ?? ""
+                words.push(text.clone())
+            }
+            i += 1u64
+        }
+    } else {
+        let i = index
+        while i > 0u64 && words.len() < limit {
+            i -= 1u64
+            if tokens[i].kind == .Word {
+                let text = slice_span(source, tokens[i].span) ?? ""
+                words.push(text.clone())
+            }
+        }
+        // Reverse to preserve source order.
+        let reversed: Vec<str> = Vec.with_capacity(words.len())
+        let j = words.len()
+        while j > 0u64 {
+            j -= 1u64
+            reversed.push(words[j].clone())
+        }
+        let builder = std.text.Builder.new()
+        for k in 0..reversed.len() {
+            if k > 0u64 { builder.push_str(" ") }
+            builder.push_str(reversed[k])
+        }
+        return builder.to_str()
+    }
+    let builder = std.text.Builder.new()
+    for k in 0..words.len() {
+        if k > 0u64 { builder.push_str(" ") }
+        builder.push_str(words[k])
+    }
+    builder.to_str()
+}
+
+fn attach_annotations(move token: Token, annotations: [SpanAnnotation]) -> Token {
+    let updated = token
+    for i in 0..annotations.len() {
+        let item = annotations[i]
+        if item.span.start_byte <= updated.span.start_byte
+            && updated.span.end_byte <= item.span.end_byte {
+            updated.annotations.push(Annotation { key: item.key.clone(), value: item.value.clone() })
+        }
+    }
+    updated
+}
+
+fn word_base(language: str) -> str {
+    for i in 0..language.len() {
+        let b = language.byte(i)
+        if b == 45u8 || b == 95u8 {
+            return language[0..i]
+        }
+    }
+    language.clone()
+}
+
+/// Phonemizes already-prepared text. Written-to-spoken expansion is never
+/// performed; spans and original text remain unchanged.
+pub fn Engine.phonemize_prepared(mut engine: Engine, request: Request) -> Result
+    fails { Error } {
+    if request.text.len() > engine.config.max_input_bytes {
+        fail .ResourceLimit { detail: "input exceeds max_input_bytes" }
+    }
+    let requested_alphabet = if request.alphabet.is_empty() {
+        engine.config.alphabet.clone()
+    } else {
+        request.alphabet.clone()
+    }
+    check_alphabet(requested_alphabet)?
+    validate_route_input(request.text, request.spans.view_of(), request.policy)?
+    let tokens = tokenize(request.text)?
+    validate_overrides(request.text, tokens.view_of(), request.overrides.view_of())?
+    validate_annotations(request.text, request.annotations.view_of())?
+
+    let default_tag = if request.tag.is_empty() {
+        engine.config.tag.clone()
+    } else {
+        request.tag.clone()
+    }
+    let use_rules = engine.config.use_native_rules
+    let strict = engine.config.strict_unresolved
+    let provider_configured = engine.config.provider.is_some()
+
+    let items: Vec<PronouncedToken> = Vec.new<PronouncedToken>()
+    let out_tokens: Vec<Token> = Vec.with_capacity(tokens.len())
+    let out_pronunciations: Vec<Pronunciation> = Vec.with_capacity(tokens.len())
+    let diagnostics: Vec<Diagnostic> = Vec.new<Diagnostic>()
+    let global_trace: Vec<str> = Vec.new<str>()
+    global_trace.push("prepared text tokenized losslessly")
+
+    for idx in 0..tokens.len() {
+        let base_token = attach_annotations(tokens[idx].clone(), request.annotations.view_of())
+        let language = auto_route_language(base_token, request.text, request.spans.view_of(), request.policy)?
+        let item_trace: Vec<str> = Vec.new<str>()
+        item_trace.push("language=${language}")
+        let alpha = requested_alphabet.clone()
+        let symbols = ""
+        let used_alphabet = alpha.clone()
+        let status = ResolutionStatus.Found
+        let source = "literal"
+        let token = base_token
+        if token.kind != .Word {
+            symbols = slice_span(request.text, token.span)?.clone()
+            used_alphabet = alpha.clone()
+            status = ResolutionStatus.Found
+            source = "literal"
+            item_trace.push("literal token retained")
+        } else {
+            let word = slice_span(request.text, token.span)?.clone()
+            let resolved = false
+            let chosen_symbols = ""
+            let chosen_alphabet = alpha.clone()
+            let chosen_status = ResolutionStatus.Missing
+            let chosen_source = "unresolved"
+            // Overrides take precedence over all other sources for their exact token span.
+            let override_at = override_index(token, request.overrides.view_of())
+            if override_at is .Some(oi) {
+                let o = request.overrides[oi]
+                resolved = true
+                chosen_symbols = o.symbols.clone()
+                chosen_alphabet = o.alphabet.clone()
+                chosen_status = ResolutionStatus.Found
+                chosen_source = "override"
+                item_trace.push("explicit span override")
+            }
+            if !resolved && engine.lexicon.layers.len() > 0u64 {
+                let lookup = engine.lexicon.lookup(word, default_tag, "DEFAULT", language, requested_alphabet)?
+                for ti in 0..lookup.trace.len() {
+                    item_trace.push(lookup.trace[ti].clone())
+                }
+                if lookup.status == .Found {
+                    resolved = true
+                    chosen_symbols = lookup.symbols.clone()
+                    chosen_alphabet = lookup.alphabet.clone()
+                    chosen_status = ResolutionStatus.Found
+                    chosen_source = "lexicon"
+                } else if lookup.status != .Missing {
+                    // First raw-key presence stopped resolution; rules/provider must not override it.
+                    resolved = true
+                    chosen_symbols = ""
+                    chosen_alphabet = lookup.alphabet.clone()
+                    chosen_status = lookup.status
+                    chosen_source = "lexicon"
+                }
+            }
+            if !resolved && use_rules {
+                let base = word_base(language)
+                if base == "de" {
+                    let german = german_word_to_phonemes(word)
+                    if german is .Some(value) {
+                        resolved = true
+                        chosen_symbols = value
+                        chosen_alphabet = "ipa".clone()
+                        chosen_status = ResolutionStatus.Found
+                        chosen_source = "rules:de"
+                        item_trace.push("native German rules selected")
+                    }
+                } else if base == "en" {
+                    let left = context_window(tokens.view_of(), request.text, idx, false, 6u64)
+                    let right = context_window(tokens.view_of(), request.text, idx, true, 6u64)
+                    let heteronym = resolve_english_heteronym(word, left, right)
+                    if heteronym is .Some(decision) {
+                        resolved = true
+                        chosen_symbols = decision.ipa
+                        chosen_alphabet = "ipa".clone()
+                        chosen_status = ResolutionStatus.Found
+                        chosen_source = "heteronym"
+                        item_trace.push(decision.rule_id)
+                    } else {
+                        let english = english_word_to_phonemes(word)
+                        if english is .Some(value) {
+                            resolved = true
+                            chosen_symbols = value
+                            chosen_alphabet = "ipa".clone()
+                            chosen_status = ResolutionStatus.Found
+                            chosen_source = "rules:en"
+                            item_trace.push("native English rules selected")
+                        }
+                    }
+                }
+            }
+            if !resolved && provider_configured {
+                fail .UnavailableBackend { name: "configured provider not available in this stage" }
+            }
+            if resolved {
+                symbols = chosen_symbols
+                used_alphabet = chosen_alphabet
+                status = chosen_status
+                source = chosen_source
+            } else {
+                symbols = ""
+                used_alphabet = alpha.clone()
+                status = ResolutionStatus.Missing
+                source = "unresolved"
+                item_trace.push("no pronunciation source resolved word")
+                diagnostics.push(Diagnostic {
+                    code: "unresolved_pronunciation".clone()
+                    message: Error.UnresolvedPronunciation { word: word.clone() }.message()
+                    span: token.span
+                })
+                if strict {
+                    fail .UnresolvedPronunciation { word: word.clone() }
+                }
+            }
+        }
+        let trace_summary = join_trace(item_trace.view_of())
+        let pronunciation = Pronunciation.new(
+            used_alphabet.clone(),
+            symbols.clone(),
+            source.clone(),
+            trace_summary.clone(),
+        )
+        let item = PronouncedToken {
+            token: token.clone()
+            language
+            status
+            source
+            pronunciation: pronunciation.clone()
+            trace: item_trace
+        }
+        items.push(item)
+        out_tokens.push(token)
+        out_pronunciations.push(pronunciation)
+    }
+    global_trace.push("${request.text.len()} bytes processed")
+    Result {
+        text: request.text.clone()
+        tokens: out_tokens
+        pronunciations: out_pronunciations
+        items
+        diagnostics
+        trace: global_trace
+    }
+}

@@ -1,0 +1,134 @@
+namespace bloodg2p
+
+/// Lifecycle distinguishability for offline assets. Declared means described
+/// by a manifest but not inspected; Installed means present without a hash
+/// check; Verified means the expected SHA-256 matched; Missing means absent.
+@derive(Copy, Eq, Show)
+pub enum AssetState {
+    Declared
+    Installed
+    Verified
+    Missing
+    Corrupt
+}
+
+@derive(Eq, Show)
+pub struct AssetInfo {
+    pub id: str
+    pub path: str
+    pub sha256: str
+    pub language: str
+    pub alphabet: str
+    pub state: AssetState
+    pub version: str
+}
+
+pub fn sha256_hex(data: [u8]) -> str {
+    let digest = std.crypto.sha256(data)
+    std.enc.hex_str(digest)
+}
+
+fn inspect_file(path: str, expected_sha256: str) -> AssetState needs { std.sys.Fs } fails { Error } {
+    let present = std.sys.Fs.exists(path) catch {
+        _ => fail .Io { detail: path.clone() }
+    }
+    if !present {
+        return .Missing
+    }
+    if expected_sha256.is_empty() {
+        return .Installed
+    }
+    let data = std.sys.Fs.read(path) catch {
+        _ => fail .Io { detail: path.clone() }
+    }
+    let actual = sha256_hex(data.view_of())
+    if actual == expected_sha256 {
+        .Verified
+    } else {
+        .Corrupt
+    }
+}
+
+/// Offline registry of installed assets. It never downloads or accesses the network.
+pub struct AssetStore {
+    pub root: str
+    pub entries: Vec<AssetInfo>
+}
+
+pub fn AssetStore.new(move root: str) -> AssetStore {
+    AssetStore { root, entries: Vec.new<AssetInfo>() }
+}
+
+pub fn AssetStore.declare(mut store: AssetStore, move id: str, move path: str,
+    move sha256: str, move language: str, move alphabet: str, move version: str)
+    fails { Error } {
+    if id.is_empty() || path.is_empty() {
+        fail .InvalidConfiguration { detail: "asset id and path must be nonempty" }
+    }
+    if language.is_empty() || alphabet.is_empty() {
+        fail .InvalidConfiguration { detail: "asset language and alphabet must be declared" }
+    }
+    let info = AssetInfo {
+        id
+        path
+        sha256
+        language
+        alphabet
+        state: AssetState.Declared
+        version
+    }
+    store.entries.push(info)
+}
+
+fn find_asset(store: AssetStore, id: str) -> Option<u64> {
+    for i in 0..store.entries.len() {
+        if store.entries[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+pub fn AssetStore.inspect(mut store: AssetStore, id: str) -> AssetInfo
+    needs { std.sys.Fs } fails { Error } {
+    let hit = find_asset(store, id) ?? fail .MissingAsset { detail: id.clone() }
+    let entry = store.entries[hit].clone()
+    let state = inspect_file(entry.path, entry.sha256)?
+    store.entries[hit] = AssetInfo {
+        id: entry.id
+        path: entry.path
+        sha256: entry.sha256
+        language: entry.language
+        alphabet: entry.alphabet
+        state
+        version: entry.version
+    }
+    store.entries[hit].clone()
+}
+
+pub fn AssetStore.require_verified(mut store: AssetStore, id: str) -> AssetInfo
+    needs { std.sys.Fs } fails { Error } {
+    let info = store.inspect(id)?
+    match info.state {
+        AssetState.Verified => info
+        AssetState.Missing => fail .MissingAsset { detail: info.id.clone() }
+        AssetState.Corrupt => fail .CorruptAsset { detail: "asset SHA-256 mismatch" }
+        AssetState.Declared => fail .MissingAsset { detail: info.id.clone() }
+        AssetState.Installed => fail .CorruptAsset { detail: "asset has no verified SHA-256" }
+    }
+}
+
+pub fn AssetStore.state_of(store: AssetStore, id: str) -> AssetState {
+    match find_asset(store, id) {
+        .Some(i) => store.entries[i].state
+        .None => AssetState.Missing
+    }
+}
+
+/// Opens a verified asset as a G2Lex reader. Provisioning stays outside lookup.
+pub fn AssetStore.open_lexicon(mut store: AssetStore, id: str) -> (G2LexReader, AssetInfo)
+    needs { std.sys.Fs } fails { Error } {
+    let info = store.require_verified(id)?
+    let reader = G2LexReader.open(info.path.clone())?
+    (reader, info)
+}

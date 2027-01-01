@@ -1,0 +1,53 @@
+namespace bloodg2p
+
+/// Static capability report. Inspection never initializes providers, opens
+/// assets, or performs network access.
+@derive(Eq, Show)
+pub struct Capabilities {
+    pub library_version: str
+    pub languages: Vec<str>
+    pub alphabets: Vec<str>
+    pub codecs: Vec<str>
+    pub providers: Vec<str>
+    pub default_language: str
+    pub max_input_bytes: u64
+    pub network_required: bool
+}
+
+pub fn inspect_capabilities() -> Capabilities {
+    let languages: Vec<str> = Vec.new<str>()
+    languages.push("en-US")
+    languages.push("de-DE")
+    let alphabets: Vec<str> = Vec.new<str>()
+    alphabets.push("ipa")
+    alphabets.push("kokoro-ipa")
+    alphabets.push("kitten-v0.8")
+    alphabets.push("kitten-tts2")
+    alphabets.push("piper-phoneme")
+    alphabets.push("inflect-ipa")
+    alphabets.push("espeak")
+    let codecs: Vec<str> = Vec.new<str>()
+    codecs.push("ipa")
+    codecs.push("kokoro-1.0")
+    codecs.push("kitten-v0.8")
+    codecs.push("kitten-tts2-nano")
+    codecs.push("kitten-tts2-pico")
+    codecs.push("kitten-tts2-mini")
+    codecs.push("piper")
+    codecs.push("inflect-v2")
+    let providers: Vec<str> = Vec.new<str>()
+    providers.push("lexicon")
+    providers.push("rules")
+    providers.push("espeak-cli")
+    providers.push("espeak-ffi")
+    Capabilities {
+        library_version: "0.1.0"
+        languages
+        alphabets
+        codecs
+        providers
+        default_language: "en-US"
+        max_input_bytes: 1048576u64
+        network_required: false
+    }
+}

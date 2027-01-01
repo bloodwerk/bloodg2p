@@ -1,0 +1,58 @@
+namespace bloodg2p
+
+@tag("optional_provider")
+test "eSpeak CLI provider lifecycle, version, fallback and explicit FFI limitation" {
+    provide { std.sys.Host } {
+        let provider = EspeakProvider.open_cli("espeak-ng")?
+        let diagnostics = provider.diagnostics()
+        assert diagnostics.mode == .Cli
+        assert diagnostics.thread_safe
+        assert !diagnostics.closed
+        assert diagnostics.executable == "espeak-ng"
+        assert diagnostics.version.contains("eSpeak")
+        assert !provider.is_closed()
+        let spoken = provider.phonemize("hello", "en-us")?
+        assert spoken.source == "provider:espeak-cli"
+        assert spoken.voice == "en-us"
+        assert spoken.version.contains("eSpeak")
+        assert spoken.phonemes.len() > 0u64
+        assert spoken.phonemes.contains("ˈ")
+        assert spoken.trace[0] == "espeak-ng CLI invocation"
+
+        provider.close()
+        assert provider.is_closed()
+        provider.close()
+        assert provider.is_closed()
+        let fallback = provider.phonemize_with_fallback("hello", "en-us", .Some("f"))?
+        assert fallback.source == "fallback"
+        assert fallback.phonemes == "f"
+        assert fallback.trace[0].contains("closed")
+        let no_fallback = try {
+            let _ = provider.phonemize_with_fallback("hello", "en-us", .None)?
+            false
+        } catch {
+            Error.UnavailableBackend { .. } => true
+            _ => false
+        }
+        assert no_fallback
+
+        let ffi = try {
+            let _ = EspeakProvider.open_ffi()?
+            false
+        } catch {
+            Error.UnavailableBackend { name } => name.contains("FFI")
+            _ => false
+        }
+        assert ffi
+        let missing = try {
+            let _ = EspeakProvider.open_cli("definitely-not-an-espeak-binary")?
+            false
+        } catch {
+            Error.UnavailableBackend { .. } => true
+            _ => false
+        }
+        assert missing
+        let reopened = EspeakProvider.open(.Cli, "espeak-ng")?
+        assert reopened.phonemize("world", "en-us")?.phonemes.len() > 0u64
+    }
+}

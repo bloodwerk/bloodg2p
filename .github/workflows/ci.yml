@@ -1,0 +1,46 @@
+name: bloodg2p
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tar.gz
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y clang python3
+      - name: Check, lint and offline tests
+        run: |
+          blood check
+          blood lint
+          blood test --skip-tag optional_provider
+          blood test src/property_tests.blood --seeds 0:100
+      - name: C ABI, Python bindings and WASM byte-backed probe
+        run: tools/check_bindings.sh
+      - name: Minimal example
+        run: |
+          blood build examples/minimal.blood -o /tmp/bloodg2p-minimal
+          /tmp/bloodg2p-minimal
+
+  optional-provider:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Blood 0.0.28
+        run: |
+          curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-linux-x86_64.tar.gz -o /tmp/blood.tar.gz
+          mkdir -p "$HOME/.local/blood"
+          tar -xzf /tmp/blood.tar.gz -C "$HOME/.local/blood"
+          echo "$HOME/.local/blood" >> "$GITHUB_PATH"
+      - name: Install optional eSpeak NG
+        run: sudo apt-get update && sudo apt-get install -y espeak-ng
+      - name: Optional provider tests
+        run: blood test src/optional_provider_tests.blood

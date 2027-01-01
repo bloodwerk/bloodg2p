@@ -1,0 +1,17 @@
+# alphabet	british	input	folded	ids
+ipa	false	hɛˈloʊ wɝld	hɛˈlOwɜɹld	50,86,156,54,31,65,87,123,54,46
+ipa	false	tʃɪp ʃɪp	ʧɪpʃɪp	133,102,58,131,102,58
+ipa	false	ˈkæt	ˈkæt	156,53,72,62
+ipa	false	dʒʌmp	ʤʌmp	82,138,55,58
+ipa	false	aɪ eɪ aʊ ɔɪ oʊ	IAWYO	25,24,39,41,31
+ipa	false	ɝ ɚ	ɜɹəɹ	87,123,83,123
+ipa	true	əʊ	Q	33
+ipa	false	ɡoʊ	ɡO	92,31
+ipa	false	ɹɛd	ɹɛd	123,86,46
+ipa	false	tɹiː	tɹi	62,123,51
+ipa	false	kæt vɛlt	kætvɛlt	53,72,62,64,86,54,62
+ipa	false	hɛllɑ	hɛllɑ	50,86,54,54,69
+kokoro-ipa	false	hˈɛlO wˈɜɹld!	hˈɛlO wˈɜɹld!	50,156,86,54,31,16,65,156,87,123,54,46,5
+kokoro-ipa	false	x§y	x§y	66,67
+kokoro-ipa	false	ˈkæt	ˈkæt	156,53,72,62
+kokoro-ipa	false	hˈɛlO,wˈɜɹld.	hˈɛlO,wˈɜɹld.	50,156,86,54,31,3,65,156,87,123,54,46,4

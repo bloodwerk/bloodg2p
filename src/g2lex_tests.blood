@@ -1,0 +1,153 @@
+namespace bloodg2p
+
+fn fixture_reader() -> G2LexReader needs { std.sys.Fs } fails { Error } {
+    G2LexReader.open("tests/fixtures/g2lex/basic.g2lex")?
+}
+
+fn expect_corrupt(data: [u8], limits: Limits) -> bool {
+    try {
+        let _ = G2LexReader.from_bytes(data, limits)?
+        false
+    } catch {
+        Error.CorruptAsset { .. } => true
+        _ => false
+    }
+}
+
+fn expect_limit(data: [u8], limits: Limits) -> bool {
+    try {
+        let _ = G2LexReader.from_bytes(data, limits)?
+        false
+    } catch {
+        Error.ResourceLimit { .. } => true
+        _ => false
+    }
+}
+
+fn expect_lookup_corrupt(data: [u8], limits: Limits, key: str) -> bool {
+    try {
+        let reader = G2LexReader.from_bytes(data, limits)?
+        let _ = reader.lookup(key)?
+        false
+    } catch {
+        Error.CorruptAsset { .. } => true
+        _ => false
+    }
+}
+
+test "G2Lex v1 fixture opens offline and exposes manifest identity" {
+    provide { std.sys.Host } {
+        let reader = fixture_reader()?
+        assert reader.format() == "g2lex.lexicon.v1"
+        assert reader.schema() == 1u64
+        assert reader.len() == 7u64
+        let keys = reader.keys()?
+        assert keys.len() == 7u64
+        assert keys[0] == "AA"
+        assert keys[1] == "NoneTag"
+        assert keys[6] == "word"
+        for i in 0..keys.len() {
+            assert reader.key_at(i)? == keys[i]
+        }
+    }
+}
+
+test "G2Lex v1 preserves scalar, variant, null, tagged and word-only values" {
+    provide { std.sys.Host } {
+        let reader = fixture_reader()?
+        let word = reader.lookup("word")?
+        assert word.is_some()
+        if word is .Some(.WordOnly) { assert true } else { fail Error.CorruptAsset { detail: "word-only mismatch" } }
+        let empty = reader.lookup("empty")?
+        if empty is .Some(.Scalar { text }) { assert text == "" } else { fail Error.CorruptAsset { detail: "empty scalar mismatch" } }
+        let unicode = reader.lookup("unicode")?
+        if unicode is .Some(.Scalar { text }) { assert text == "naïve" } else { fail Error.CorruptAsset { detail: "unicode mismatch" } }
+        let variants = reader.lookup("variants")?
+        if variants is .Some(.Variants { items }) {
+            assert items.len() == 2u64
+            assert items[0] == "first"
+            assert items[1] == "second"
+        } else {
+            fail Error.CorruptAsset { detail: "variants mismatch" }
+        }
+        assert reader.lookup("missing")?.is_none()
+        assert reader.contains_key("live")?
+        assert !reader.contains_key("Live")?
+    }
+}
+
+test "G2Lex v1 tagged selectors keep explicit null distinct from absent tag" {
+    provide { std.sys.Host } {
+        let reader = fixture_reader()?
+        let aa = reader.lookup("AA")?
+        if aa is .Some(.Tagged { entries }) {
+            assert entries.len() == 2u64
+            assert entries[0].tag == "DEFAULT"
+            assert entries[1].tag == "NOUN"
+            if entries[1].selector is .Null { assert true } else { fail Error.CorruptAsset { detail: "selector null mismatch" } }
+        } else {
+            fail Error.CorruptAsset { detail: "tagged record mismatch" }
+        }
+        let live = reader.lookup("live")?
+        if live is .Some(.Tagged { entries }) {
+            assert entries.len() == 2u64
+            if entries[0].selector is .Text { value } { assert value == "lˈIv" } else { fail Error.CorruptAsset { detail: "live default mismatch" } }
+            if entries[1].selector is .Text { value } { assert value == "lˈɪv" } else { fail Error.CorruptAsset { detail: "live verb mismatch" } }
+        } else {
+            fail Error.CorruptAsset { detail: "live tagged mismatch" }
+        }
+    }
+}
+
+test "G2Lex uncompressed blocks and bounded cache work" {
+    provide { std.sys.Host } {
+        let reader = G2LexReader.open("tests/fixtures/g2lex/basic-none.g2lex")?
+        assert reader.len() == 7u64
+        let first = reader.lookup("word")?
+        assert first.is_some()
+        let second = reader.lookup("variants")?
+        assert second.is_some()
+        let third = reader.lookup("word")?
+        assert third.is_some()
+        let fourth = reader.lookup("word")?
+        assert fourth.is_some()
+        assert reader.cache_hits() >= 1u64
+        assert reader.cache_misses() >= 1u64
+        let uncached = G2LexReader.from_bytes(
+            std.sys.Fs.read("tests/fixtures/g2lex/basic-none.g2lex")?,
+            Limits { max_cache_blocks: 0u64 },
+        )?
+        assert uncached.lookup("word")?.is_some()
+        assert uncached.cache_hits() == 0u64
+        assert uncached.cache_misses() == 0u64
+    }
+}
+
+test "G2Lex rejects truncated, bad magic, bad schema and checksum-corrupt input" {
+    provide { std.sys.Host } {
+        let data = std.sys.Fs.read("tests/fixtures/g2lex/basic.g2lex")?
+        assert expect_corrupt(data[0..data.len() - 1u64], Limits.default())
+        assert expect_corrupt(data[0..18u64], Limits.default())
+        let bad_magic = data.clone()
+        bad_magic[0] = 88u8
+        assert expect_corrupt(bad_magic.view_of(), Limits.default())
+        let bad_schema = data.clone()
+        bad_schema[7] = 2u8
+        assert expect_corrupt(bad_schema.view_of(), Limits.default())
+        let corrupt_payload = data.clone()
+        corrupt_payload[40] = corrupt_payload[40] ^ 1u8
+        assert expect_corrupt(corrupt_payload.view_of(), Limits.default())
+        assert expect_limit(data.view_of(), Limits { max_file_bytes: 32u64 })
+    }
+}
+
+test "G2Lex rejects record CRC, zlib and key-offset corruption fixtures" {
+    provide { std.sys.Host } {
+        let crc = std.sys.Fs.read("tests/fixtures/g2lex/malformed/bad-record-crc.g2lex")?
+        assert expect_lookup_corrupt(crc.view_of(), Limits.default(), "AA")
+        let zlib = std.sys.Fs.read("tests/fixtures/g2lex/malformed/bad-zlib.g2lex")?
+        assert expect_lookup_corrupt(zlib.view_of(), Limits.default(), "AA")
+        let keys = std.sys.Fs.read("tests/fixtures/g2lex/malformed/bad-key-offset.g2lex")?
+        assert expect_corrupt(keys.view_of(), Limits.default())
+    }
+}

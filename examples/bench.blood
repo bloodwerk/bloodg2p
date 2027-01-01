@@ -1,0 +1,84 @@
+namespace bloodg2p_bench
+
+fn parse_iterations(args: Vec<str>, fallback: u64) -> u64 {
+    if args.len() < 1u64 { return fallback }
+    std.num.parse_u64(args[0]) catch { _ => fallback }
+}
+
+fn corpus() -> Vec<str> {
+    let values: Vec<str> = Vec.new<str>()
+    values.push("cat ship phone dog")
+    values.push("hello world this is a test")
+    values.push("Grüße aus Köln")
+    values.push("die Straße ist lang")
+    values
+}
+
+fn percentile(values: [u64], percent: u64) -> u64 {
+    if values.len() == 0u64 { return 0u64 }
+    let index = ((values.len() - 1u64) * percent) / 100u64
+    values[index]
+}
+
+fn append_metric(mut builder: std.text.Builder, key: str, value: u64) {
+    builder.push_str(key)
+    builder.push_str("=")
+    builder.push_u64(value)
+    builder.push_str("\n")
+}
+
+pub fn main() fails { std.sys.IoError, bloodg2p.Error } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        let iterations = parse_iterations(args, 500u64)
+        let sentences = corpus()
+        let engine = bloodg2p.Engine.new(bloodg2p.EngineConfig.default())
+        let warmup = if iterations > 0u64 { 100u64 } else { 0u64 }
+        let dummy: Vec<u64> = Vec.new<u64>()
+        for _ in 0..warmup {
+            for i in 0..sentences.len() {
+                let r = engine.phonemize_prepared(bloodg2p.Request.new(sentences[i].clone(), "en-US"))?
+                let _ = r
+            }
+        }
+        let latencies: Vec<u64> = Vec.with_capacity(iterations * sentences.len())
+        let total_ns = 0u64
+        let sample_symbols = "".clone()
+        for iteration in 0..iterations {
+            for i in 0..sentences.len() {
+                let started = std.perf.now_ns()
+                let result = engine.phonemize_prepared(bloodg2p.Request.new(sentences[i].clone(), "en-US"))?
+                let finished = std.perf.now_ns()
+                let elapsed = if finished >= started { finished - started } else { 0u64 }
+                latencies.push(elapsed)
+                total_ns += elapsed
+                if iteration == 0u64 && i == 0u64 {
+                    sample_symbols = result.plain_symbols()
+                }
+            }
+        }
+        latencies.sort()
+        let count = iterations * sentences.len()
+        let out = std.text.Builder.new()
+        append_metric(mut out, "iterations", iterations)
+        append_metric(mut out, "sentences_per_iteration", sentences.len())
+        append_metric(mut out, "processed_sentences", count)
+        append_metric(mut out, "warmup_sentences", warmup * sentences.len())
+        append_metric(mut out, "total_ns", total_ns)
+        append_metric(mut out, "p50_ns", percentile(latencies.view_of(), 50u64))
+        append_metric(mut out, "p95_ns", percentile(latencies.view_of(), 95u64))
+        append_metric(mut out, "p99_ns", percentile(latencies.view_of(), 99u64))
+        out.push_str("allocations=not_measured\n")
+        let rate = if total_ns == 0u64 { 0.0f64 } else { count.to_f64() * 1000000000.0f64 / total_ns.to_f64() }
+        out.push_str("throughput_sentences_per_sec=")
+        out.push_show(rate)
+        out.push_str("\n")
+        out.push_str("sample_symbols=")
+        out.push_str(sample_symbols)
+        out.push_str("\n")
+        let text = out.to_str()
+        let bytes = std.bytes.of_str(text)
+        std.sys.Stdio.write_out(bytes.view_of())?
+        let _ = dummy
+    }
+}

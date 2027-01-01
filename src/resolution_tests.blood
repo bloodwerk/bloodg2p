@@ -1,0 +1,174 @@
+namespace bloodg2p
+
+fn basic_lexicon() -> LayeredLexicon needs { std.sys.Fs } fails { Error } {
+    let first = LexiconLayer.from_file(
+        "basic",
+        "en-US",
+        "ipa",
+        G2LexReader.open("tests/fixtures/g2lex/basic.g2lex")?,
+        false,
+    )
+    let second = LexiconLayer.from_file(
+        "overlay",
+        "en-US",
+        "ipa",
+        G2LexReader.open("tests/fixtures/g2lex/overlay.g2lex")?,
+        false,
+    )
+    let lex = LayeredLexicon.new()
+    lex.add(first)
+    lex.add(second)
+    lex
+}
+
+fn expect_asset_error(error: Error) -> bool {
+    match error.code() {
+        "missing_asset" => true
+        "corrupt_asset" => true
+        _ => false
+    }
+}
+
+test "layered lookup uses first raw-key presence and never falls through null" {
+    provide { std.sys.Host } {
+        let lex = basic_lexicon()?
+        let found = lex.lookup("onlysecond", "DEFAULT", "DEFAULT", "en-US", "ipa")?
+        assert found.status == .Found
+        assert found.symbols == "sˈɛkənd"
+        assert found.source == "overlay"
+        assert found.asset_id == "overlay"
+        assert found.asset_state == .Verified
+        assert found.provider_version == "native"
+        assert found.trace.len() == 2u64
+
+        let null_stop = lex.lookup("AA", "NOUN", "DEFAULT", "en-US", "ipa")?
+        assert null_stop.status == .ExplicitNull
+        assert null_stop.symbols == ""
+        assert null_stop.source == "basic"
+        assert null_stop.selector == "NOUN"
+
+        let default = lex.lookup("AA", "MISSING", "DEFAULT", "en-US", "ipa")?
+        assert default.status == .Found
+        assert default.symbols == "ˈɑˌɑ"
+        assert default.selector == "DEFAULT"
+
+        let membership = lex.lookup("word", "DEFAULT", "DEFAULT", "en-US", "ipa")?
+        assert membership.status == .MembershipOnly
+        assert membership.source == "basic"
+
+        let missing = lex.lookup("absent", "DEFAULT", "DEFAULT", "en-US", "ipa")?
+        assert missing.status == .Missing
+        assert missing.trace.len() == 2u64
+        let pronunciation = try {
+            let _ = missing.to_pronunciation()?
+            false
+        } catch {
+            Error.UnresolvedPronunciation { word } => word == "absent"
+            _ => false
+        }
+        assert pronunciation
+        let spoken = default.to_pronunciation()?
+        assert spoken.symbols == "ˈɑˌɑ"
+        assert spoken.source == "basic"
+    }
+}
+
+test "language and alphabet filtering plus explicit case aliasing" {
+    provide { std.sys.Host } {
+        let lex = basic_lexicon()?
+        let wrong_language = lex.lookup("word", "DEFAULT", "DEFAULT", "de-DE", "ipa")?
+        assert wrong_language.status == .Missing
+        assert wrong_language.trace[0].contains("skipped language")
+        let base_language = lex.lookup("word", "DEFAULT", "DEFAULT", "en", "ipa")?
+        assert base_language.status == .MembershipOnly
+        let wrong_alphabet = lex.lookup("word", "DEFAULT", "DEFAULT", "en-US", "kokoro-ipa")?
+        assert wrong_alphabet.status == .Missing
+        assert wrong_alphabet.trace[0].contains("skipped alphabet")
+        let unsupported = try {
+            let _ = lex.lookup("word", "DEFAULT", "DEFAULT", "en-US", "bogus")?
+            false
+        } catch {
+            Error.UnsupportedAlphabet { alphabet } => alphabet == "bogus"
+            _ => false
+        }
+        assert unsupported
+
+        let alias_reader = G2LexReader.open("tests/fixtures/g2lex/basic.g2lex")?
+        let alias_layer = LexiconLayer.from_file("alias", "en-US", "ipa", alias_reader, true)
+        let alias_lex = LayeredLexicon.new()
+        alias_lex.add(alias_layer)
+        let hit = alias_lex.lookup("Word", "DEFAULT", "DEFAULT", "en-US", "ipa")?
+        assert hit.status == .MembershipOnly
+        assert hit.matched_key == "word"
+        let no_alias = lex.lookup("Word", "DEFAULT", "DEFAULT", "en-US", "ipa")?
+        assert no_alias.status == .Missing
+    }
+}
+
+test "generic IPA rejects application-specific layer alphabets" {
+    provide { std.sys.Host } {
+        let reader = G2LexReader.open("tests/fixtures/g2lex/basic.g2lex")?
+        let layer = LexiconLayer.from_file("kokoro", "en-US", "kokoro-ipa", reader, false)
+        let lex = LayeredLexicon.new()
+        lex.add(layer)
+        let rejected = try {
+            let _ = lex.lookup_ipa("word", "DEFAULT", "DEFAULT", "en-US")?
+            false
+        } catch {
+            Error.UnsupportedAlphabet { alphabet } => alphabet == "kokoro-ipa"
+            _ => false
+        }
+        assert rejected
+        let direct = lex.lookup("word", "DEFAULT", "DEFAULT", "en-US", "kokoro-ipa")?
+        assert direct.status == .MembershipOnly
+    }
+}
+
+test "offline asset states distinguish declared, missing, installed, verified and corrupt" {
+    provide { std.sys.Host } {
+        let store = AssetStore.new("tests/fixtures/g2lex")
+        assert sha256_hex(std.bytes.of_str("abc")) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        store.declare(
+            "basic",
+            "tests/fixtures/g2lex/basic.g2lex",
+            "ebc06b2c1b4d7429d19938e7c04656c0ab174350957dee2ac09dcdfaf1b9922a",
+            "en-US",
+            "ipa",
+            "1.0",
+        )?
+        assert store.state_of("basic") == .Declared
+        let verified = store.inspect("basic")?
+        assert verified.state == .Verified
+        assert store.state_of("basic") == .Verified
+        let opened = store.open_lexicon("basic")?
+        assert opened.0.len() == 7u64
+        assert opened.1.state == .Verified
+        assert opened.1.version == "1.0"
+
+        store.declare("missing", "tests/fixtures/g2lex/nope.g2lex", "00", "en-US", "ipa", "1.0")?
+        let missing = store.inspect("missing")?
+        assert missing.state == .Missing
+        let missing_error = try {
+            let _ = store.require_verified("missing")?
+            false
+        } catch {
+            e => expect_asset_error(e)
+        }
+        assert missing_error
+
+        store.declare("corrupt", "tests/fixtures/g2lex/basic.g2lex", "deadbeef", "en-US", "ipa", "1.0")?
+        let corrupt = store.inspect("corrupt")?
+        assert corrupt.state == .Corrupt
+        let corrupt_error = try {
+            let _ = store.require_verified("corrupt")?
+            false
+        } catch {
+            e => expect_asset_error(e)
+        }
+        assert corrupt_error
+
+        store.declare("unhashed", "tests/fixtures/g2lex/basic.g2lex", "", "en-US", "ipa", "1.0")?
+        assert store.inspect("unhashed")?.state == .Installed
+        assert store.state_of("unknown") == .Missing
+    }
+}

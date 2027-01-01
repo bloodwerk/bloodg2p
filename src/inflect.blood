@@ -1,0 +1,46 @@
+namespace bloodg2p
+
+fn inflect_lookup(vocab: [(str, u64)], symbol: str) -> Option<u64> {
+    for i in 0..vocab.len() {
+        if vocab[i].0 == symbol { return .Some(vocab[i].1) }
+    }
+    .None
+}
+
+/// Strict Inflect v2 encoding: every symbol must exist in the exact inventory;
+/// a missing symbol fails rather than being dropped. Framing is
+/// `[0, id1, 0, id2, 0, ...]` (VITS blank insertion).
+pub fn encode_inflect_v2(symbols: str) -> EncodedResult fails { Error } {
+    if symbols.is_empty() {
+        fail .InvalidConfiguration { detail: "Inflect v2 requires a nonempty phoneme stream" }
+    }
+    let vocab = inflect_v2_vocab()
+    let out: Vec<u64> = Vec.new<u64>()
+    out.push(0u64)
+    let at = 0u64
+    while at < symbols.len() {
+        let decoded = std.text.decode_char(symbols, at)
+        let cp: u32 = decoded.c
+        let builder = std.text.Builder.new()
+        let _ = builder.push_scalar(cp)
+        let symbol = builder.to_str()
+        let found = inflect_lookup(vocab.view_of(), symbol)
+        if found is .None {
+            fail .UnsupportedSymbol { symbol: symbol.clone() }
+        }
+        out.push(found.unwrap_or(0u64))
+        out.push(0u64)
+        at += decoded.len
+    }
+    let sentences: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    let diagnostics: Vec<CodecDiagnostic> = Vec.new<CodecDiagnostic>()
+    let dropped: Vec<str> = Vec.new<str>()
+    EncodedResult {
+        profile: "inflect-v2"
+        symbols: symbols.clone()
+        ids: out
+        sentences
+        dropped_symbols: dropped
+        diagnostics
+    }
+}

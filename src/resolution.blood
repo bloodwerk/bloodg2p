@@ -1,0 +1,324 @@
+namespace bloodg2p
+
+@derive(Copy, Eq, Show)
+pub enum ResolutionStatus {
+    Found
+    MembershipOnly
+    ExplicitNull
+    NoSelector
+    Missing
+}
+
+/// Decision record for one lookup. It retains source, selector, matched key,
+/// asset identity/state, provider version and a bounded trace.
+@derive(Eq, Show)
+pub struct Resolution {
+    pub status: ResolutionStatus
+    pub symbols: str
+    pub alphabet: str
+    pub source: str
+    pub selector: str
+    pub reason: str
+    pub asset_id: str
+    pub asset_state: AssetState
+    pub provider_version: str
+    pub matched_key: str
+    pub trace: Vec<str>
+}
+
+pub fn Resolution.to_pronunciation(res: Resolution) -> Pronunciation fails { Error } {
+    if res.status != .Found {
+        fail .UnresolvedPronunciation { word: res.matched_key.clone() }
+    }
+    let p = Pronunciation.new(res.alphabet.clone(), res.symbols.clone(), res.source.clone(), res.provider_version.clone())
+    p
+}
+
+/// One ordered lexicon source with explicit language, alphabet and alias policy.
+pub struct LexiconLayer {
+    pub name: str
+    pub language: str
+    pub alphabet: str
+    pub reader: G2LexReader
+    pub case_aliasing: bool
+    pub asset_id: str
+    pub asset_state: AssetState
+    pub provider_version: str
+}
+
+pub fn LexiconLayer.from_file(move name: str, move language: str, move alphabet: str,
+    move reader: G2LexReader, case_aliasing: bool) -> LexiconLayer {
+    LexiconLayer {
+        asset_id: name.clone()
+        name
+        language
+        alphabet
+        reader
+        case_aliasing
+        asset_state: AssetState.Verified
+        provider_version: "native"
+    }
+}
+
+pub fn LexiconLayer.with_provenance(layer: LexiconLayer, info: AssetInfo) -> LexiconLayer {
+    LexiconLayer {
+        name: layer.name.clone()
+        language: layer.language.clone()
+        alphabet: layer.alphabet.clone()
+        reader: layer.reader.clone()
+        case_aliasing: layer.case_aliasing
+        asset_id: info.id.clone()
+        asset_state: info.state
+        provider_version: info.version.clone()
+    }
+}
+
+pub struct LayeredLexicon {
+    pub layers: Vec<LexiconLayer>
+}
+
+pub fn LayeredLexicon.new() -> LayeredLexicon {
+    LayeredLexicon { layers: Vec.new<LexiconLayer>() }
+}
+
+pub fn LayeredLexicon.add(mut lex: LayeredLexicon, move layer: LexiconLayer) {
+    lex.layers.push(layer)
+}
+
+fn language_base(text: str) -> str {
+    for i in 0..text.len() {
+        if text.byte(i) == 45u8 || text.byte(i) == 95u8 {
+            return text[0..i]
+        }
+    }
+    text.clone()
+}
+
+fn language_compatible(requested: str, declared: str) -> bool {
+    if requested.is_empty() { return true }
+    if requested == declared { return true }
+    let req = language_base(requested)
+    let dec = language_base(declared)
+    req == dec
+}
+
+fn map_lower(cp: u32) -> u32 {
+    if cp >= 65u32 && cp <= 90u32 { return cp + 32u32 }
+    if cp >= 0x00C0u32 && cp <= 0x00D6u32 { return cp + 32u32 }
+    if cp >= 0x00D8u32 && cp <= 0x00DEu32 { return cp + 32u32 }
+    cp
+}
+
+fn map_upper(cp: u32) -> u32 {
+    if cp >= 97u32 && cp <= 122u32 { return cp - 32u32 }
+    if cp >= 0x00E0u32 && cp <= 0x00F6u32 { return cp - 32u32 }
+    if cp >= 0x00F8u32 && cp <= 0x00FEu32 { return cp - 32u32 }
+    cp
+}
+
+fn lower_text(text: str) -> str {
+    let out = std.text.Builder.new()
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let cp: u32 = decoded.c
+        let _ = out.push_scalar(map_lower(cp))
+        at += decoded.len
+    }
+    out.to_str()
+}
+
+fn title_text(text: str) -> str {
+    let out = std.text.Builder.new()
+    let at = 0u64
+    let first = true
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let cp: u32 = decoded.c
+        let mapped = if first { map_upper(cp) } else { map_lower(cp) }
+        let _ = out.push_scalar(mapped)
+        at += decoded.len
+    }
+    out.to_str()
+}
+
+fn alias_candidates(key: str) -> Vec<str> {
+    let values: Vec<str> = Vec.new<str>()
+    values.push(key.clone())
+    let lower = lower_text(key)
+    if lower != key && lower.len() >= 2u64 {
+        values.push(lower)
+    }
+    let title = title_text(key)
+    if title != key && title.len() >= 2u64 {
+        values.push(title)
+    }
+    values
+}
+
+fn lookup_layer_value(mut reader: G2LexReader, key: str, case_aliasing: bool)
+    -> Option<(str, LexiconValue)> fails { Error } {
+    if case_aliasing {
+        let candidates = alias_candidates(key)
+        for i in 0..candidates.len() {
+            let found = reader.lookup(candidates[i])?
+            if found is .Some(value) {
+                return .Some((candidates[i].clone(), value))
+            }
+        }
+        return .None
+    }
+    let found = reader.lookup(key)?
+    if found is .Some(value) {
+        return .Some((key.clone(), value))
+    }
+    .None
+}
+
+fn selector_outcome(selector: SelectorValue, tag: str) -> (ResolutionStatus, str, str) {
+    match selector {
+        SelectorValue.Null => (ResolutionStatus.ExplicitNull, "", tag.clone())
+        SelectorValue.Text { value } => (ResolutionStatus.Found, value.clone(), tag.clone())
+        SelectorValue.List { items } => {
+            if items.len() == 0u64 {
+                (ResolutionStatus.NoSelector, "", tag.clone())
+            } else {
+                (ResolutionStatus.Found, items[0].clone(), tag.clone())
+            }
+        }
+    }
+}
+
+fn tagged_outcome(entries: [TaggedSelector], tag: str, default_tag: str)
+    -> (ResolutionStatus, str, str) {
+    let chosen: Option<u64> = .None
+    if !tag.is_empty() {
+        for i in 0..entries.len() {
+            if chosen is .None && entries[i].tag == tag {
+                chosen = .Some(i)
+            }
+        }
+    }
+    if chosen is .None {
+        for i in 0..entries.len() {
+            if chosen is .None && entries[i].tag == default_tag {
+                chosen = .Some(i)
+            }
+        }
+    }
+    if chosen is .None {
+        return (ResolutionStatus.NoSelector, "", tag.clone())
+    }
+    let index = chosen.unwrap_or(0u64)
+    let used_tag = entries[index].tag.clone()
+    selector_outcome(entries[index].selector, used_tag)
+}
+
+fn value_outcome(value: LexiconValue, tag: str, default_tag: str)
+    -> (ResolutionStatus, str, str) {
+    match value {
+        LexiconValue.WordOnly => (ResolutionStatus.MembershipOnly, "", tag.clone())
+        LexiconValue.Null => (ResolutionStatus.ExplicitNull, "", tag.clone())
+        LexiconValue.Scalar { text } => (ResolutionStatus.Found, text.clone(), tag.clone())
+        LexiconValue.Variants { items } => {
+            if items.len() == 0u64 {
+                (ResolutionStatus.NoSelector, "", tag.clone())
+            } else {
+                (ResolutionStatus.Found, items[0].clone(), tag.clone())
+            }
+        }
+        LexiconValue.Tagged { entries } => tagged_outcome(entries, tag, default_tag)
+    }
+}
+
+fn resolution_record(layer: LexiconLayer, status: ResolutionStatus, move symbols: str,
+    move selector: str, move reason: str, move matched_key: str, move trace: Vec<str>) -> Resolution {
+    Resolution {
+        status
+        symbols
+        alphabet: layer.alphabet.clone()
+        source: layer.name.clone()
+        selector
+        reason
+        asset_id: layer.asset_id.clone()
+        asset_state: layer.asset_state
+        provider_version: layer.provider_version.clone()
+        matched_key
+        trace
+    }
+}
+
+fn push_trace(mut trace: Vec<str>, move text: str) {
+    trace.push(text)
+}
+
+/// Resolves through layered sources in configured order. First raw-key
+/// presence wins: null, null-selector and membership records never fall through.
+pub fn LayeredLexicon.lookup(mut lex: LayeredLexicon, key: str, tag: str = "",
+    default_tag: str = "DEFAULT", requested_language: str = "",
+    requested_alphabet: str = "") -> Resolution fails { Error } {
+    if !requested_alphabet.is_empty() {
+        check_alphabet(requested_alphabet)?
+    }
+    let trace: Vec<str> = Vec.new<str>()
+    for i in 0..lex.layers.len() {
+        let layer = lex.layers[i]
+        let label = layer.name.clone()
+        if !language_compatible(requested_language, layer.language) {
+            push_trace(mut trace, "${label}: skipped language ${layer.language}")
+            continue
+        }
+        if !requested_alphabet.is_empty() && layer.alphabet != requested_alphabet {
+            push_trace(mut trace, "${label}: skipped alphabet ${layer.alphabet}")
+            continue
+        }
+        let found = lookup_layer_value(mut lex.layers[i].reader, key, layer.case_aliasing)?
+        if found is .None {
+            push_trace(mut trace, "${label}: missing raw key")
+            continue
+        }
+        let pair = found.unwrap_or(("", LexiconValue.Null))
+        let matched_key = pair.0
+        let value = pair.1
+        let outcome = value_outcome(value, tag, default_tag)
+        let status = outcome.0
+        let symbols = outcome.1
+        let selector = outcome.2
+        let reason = match status {
+            ResolutionStatus.Found => "first raw-key presence selected pronunciation"
+            ResolutionStatus.MembershipOnly => "membership-only record; no pronunciation"
+            ResolutionStatus.ExplicitNull => "explicit null record stops layer resolution"
+            ResolutionStatus.NoSelector => "record present but no matching selector"
+            ResolutionStatus.Missing => "missing"
+        }
+        push_trace(mut trace, "${label}: ${reason}")
+        return resolution_record(lex.layers[i], status, symbols, selector, reason, matched_key, trace)
+    }
+    if trace.len() == 0u64 {
+        push_trace(mut trace, "no lexicon layers configured")
+    }
+    Resolution {
+        status: ResolutionStatus.Missing
+        symbols: ""
+        alphabet: requested_alphabet.clone()
+        source: ""
+        selector: ""
+        reason: "no layer contained the raw key"
+        asset_id: ""
+        asset_state: AssetState.Missing
+        provider_version: ""
+        matched_key: key.clone()
+        trace: trace
+    }
+}
+
+/// Generic IPA lookup rejects application-specific layer alphabets.
+pub fn LayeredLexicon.lookup_ipa(mut lex: LayeredLexicon, key: str, tag: str = "",
+    default_tag: str = "DEFAULT", requested_language: str = "") -> Resolution fails { Error } {
+    for i in 0..lex.layers.len() {
+        if lex.layers[i].alphabet != "ipa" {
+            fail .UnsupportedAlphabet { alphabet: lex.layers[i].alphabet.clone() }
+        }
+    }
+    lex.lookup(key, tag, default_tag, requested_language, "ipa")?
+}

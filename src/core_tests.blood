@@ -1,0 +1,120 @@
+namespace bloodg2p
+
+fn token_kinds(text: str) -> Vec<TokenKind> fails { Error } {
+    let tokens = tokenize(text)?
+    let kinds: Vec<TokenKind> = Vec.new<TokenKind>()
+    for i in 0..tokens.len() {
+        kinds.push(tokens[i].kind)
+    }
+    kinds
+}
+
+test "empty input yields no tokens and reconstructs" {
+    let tokens = tokenize("")?
+    assert tokens.len() == 0u64
+    assert reconstruct_tokens("", tokens.view_of())? == ""
+}
+
+test "ASCII, German, decomposed, emoji, CJK and Korean reconstruct losslessly" {
+    let samples: Vec<str> = Vec.new<str>()
+    samples.push("Hello, world!")
+    samples.push("Grüße aus Köln: Straße")
+    samples.push("e\u{0301}lan")
+    samples.push("Hi 👋🏽 there")
+    samples.push("東京は大きい")
+    samples.push("안녕하세요 세계")
+    samples.push("a͡tʃ")
+    samples.push("don't stop well-known")
+    samples.push("  mixed\ttext\n")
+    for i in 0..samples.len() {
+        let text = samples[i]
+        let tokens = tokenize(text)?
+        assert tokens.len() > 0u64
+        assert reconstruct_tokens(text, tokens.view_of())? == text
+    }
+}
+
+test "punctuation and whitespace are retained as separate tokens" {
+    let text = "Hallo, Welt!  "
+    let tokens = tokenize(text)?
+    assert tokens.len() == 6u64
+    assert tokens[1].kind == .Punctuation
+    assert tokens[2].kind == .Whitespace
+    assert tokens[3].kind == .Word
+    assert tokens[4].kind == .Punctuation
+    assert tokens[5].kind == .Whitespace
+    assert reconstruct_tokens(text, tokens.view_of())? == text
+}
+
+test "spans are valid UTF-8 boundaries and reject bisected scalars" {
+    let text = "A😀B"
+    let tokens = tokenize(text)?
+    for i in 0..tokens.len() {
+        validate_span(text, tokens[i].span)?
+    }
+    let bad = try { validate_span(text, Span { start_byte: 2u64, end_byte: 5u64 })?; false } catch {
+        Error.InvalidSpan { .. } => true
+        _ => false
+    }
+    assert bad
+    let reversed = try { validate_span(text, Span { start_byte: 5u64, end_byte: 2u64 })?; false } catch {
+        Error.InvalidSpan { .. } => true
+        _ => false
+    }
+    assert reversed
+}
+
+test "malformed UTF-8 returns a typed error at the bad byte" {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_byte(65u8)
+    bytes.push_byte(255u8)
+    bytes.push_byte(66u8)
+    let at_bad = try {
+        let _ = tokenize_bytes(bytes.view_of())?
+        false
+    } catch {
+        Error.InvalidUtf8 { at } => at == 1u64
+        _ => false
+    }
+    assert at_bad
+}
+
+test "tokenization is deterministic across repeated calls" {
+    let text = "Straße, 東京 👋"
+    let first = tokenize(text)?
+    let second = tokenize(text)?
+    assert first.len() == second.len()
+    for i in 0..first.len() {
+        assert first[i].span == second[i].span
+        assert first[i].kind == second[i].kind
+    }
+}
+
+test "lossless pronunciation keeps symbols and alphabet" {
+    let p = Pronunciation.new("ipa", "ˈa͡ɪ.pʰ", "rules", "en-US")
+    assert p.alphabet == "ipa"
+    assert p.symbols == "ˈa͡ɪ.pʰ"
+    assert p.unknown_symbols.len() == 0u64
+    check_alphabet("ipa")?
+    check_alphabet("bogus") catch {
+        Error.UnsupportedAlphabet { alphabet } => {
+            assert alphabet == "bogus"
+            return
+        }
+        _ => fail Error.UnsupportedAlphabet { alphabet: "unexpected" }
+    }
+}
+
+test "capabilities are static and offline" {
+    let caps = inspect_capabilities()
+    assert caps.library_version == "0.1.0"
+    assert caps.languages.len() == 2u64
+    assert caps.network_required == false
+    assert caps.codecs.contains("kokoro-1.0")
+}
+
+test "errors expose stable codes and messages" {
+    let e = Error.InvalidSpan { start: 1u64, end: 4u64 }
+    assert e.code() == "invalid_span"
+    assert e.message() == "invalid span 1..4"
+}

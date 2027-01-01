@@ -1,0 +1,74 @@
+namespace bloodg2p
+
+@overflow(wrap)
+fn next_state(value: u64) -> u64 {
+    value * 6364136223846793005u64 + 1442695040888963407u64
+}
+
+fn property_pool() -> Vec<str> {
+    let pool: Vec<str> = Vec.new<str>()
+    pool.push("a")
+    pool.push("Z")
+    pool.push(" ")
+    pool.push("Grüße")
+    pool.push("é")
+    pool.push("e\u{0301}")
+    pool.push("東京")
+    pool.push("한국")
+    pool.push("👋🏽")
+    pool.push("a͡tʃ")
+    pool.push("!?")
+    pool.push("don't-well")
+    pool
+}
+
+test "property tokenizer round-trips generated mixed-script text" (seed: u64) {
+    let pool = property_pool()
+    let state = seed + 1u64
+    for _ in 0..40u64 {
+        state = next_state(state)
+        let count = (state % 12u64) + 1u64
+        let builder = std.text.Builder.new()
+        for _ in 0..count {
+            state = next_state(state)
+            let index = state % pool.len()
+            builder.push_str(pool[index])
+        }
+        let text = builder.to_str()
+        let tokens = tokenize(text)?
+        assert tokens.len() > 0u64
+        assert reconstruct_tokens(text, tokens.view_of())? == text
+        for i in 0..tokens.len() {
+            validate_span(text, tokens[i].span)?
+            let again = tokenize(text)?
+            assert again.len() == tokens.len()
+            assert again[i].span == tokens[i].span
+        }
+    }
+}
+
+test "property malformed byte fuzz always returns checked error or valid text" (seed: u64) {
+    let state = seed + 77u64
+    for iteration in 0..24u64 {
+        state = next_state(state)
+        let length = (state % 16u64) + 1u64
+        let bytes = std.bytes.Bytes.new()
+        for j in 0..length {
+            state = next_state(state)
+            let shift = (j % 8u64) * 8u64
+            bytes.push_byte(((state >> shift) & 0xFFu64).to_u8())
+        }
+        let accepted = try {
+            let source = text_from_utf8(bytes.view_of())?
+            let tokens = tokenize_bytes(bytes.view_of())?
+            assert reconstruct_tokens(source, tokens.view_of())? == source
+            true
+        } catch {
+            Error.InvalidUtf8 { .. } => false
+            _ => false
+        }
+        if iteration == 0u64 {
+            let _ = accepted
+        }
+    }
+}

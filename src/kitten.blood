@@ -1,0 +1,238 @@
+namespace bloodg2p
+
+@derive(Eq, Show)
+pub struct KittenProfile {
+    pub id: str
+    pub family: str
+    pub phonemizer_version: str
+    pub vocab_size: u64
+    pub frame_prefix_id: u64
+    pub frame_suffix_ids: Vec<u64>
+    pub languages: Vec<str>
+}
+
+fn kitten_frame_suffix() -> Vec<u64> {
+    let values: Vec<u64> = Vec.new<u64>()
+    values.push(10u64)
+    values.push(0u64)
+    values
+}
+
+pub fn kitten_v08_profile() -> KittenProfile {
+    let languages: Vec<str> = Vec.new<str>()
+    languages.push("en")
+    languages.push("de")
+    KittenProfile {
+        id: "kitten-v0.8"
+        family: "v0.8"
+        phonemizer_version: "v0.8"
+        vocab_size: kitten_v08_vocab_size()
+        frame_prefix_id: 0u64
+        frame_suffix_ids: kitten_frame_suffix()
+        languages
+    }
+}
+
+fn language_base_key(language: str) -> str {
+    for i in 0..language.len() {
+        let b = language.byte(i)
+        if b == 45u8 || b == 95u8 {
+            return language[0..i]
+        }
+    }
+    language.clone()
+}
+
+fn profile_has_language(languages: [str], language: str) -> bool {
+    let base = language_base_key(language)
+    for i in 0..languages.len() {
+        if languages[i] == base || languages[i] == language {
+            return true
+        }
+    }
+    false
+}
+
+pub fn kitten_tts2_profile(family: str, language: str) -> KittenProfile fails { Error } {
+    let languages: Vec<str> = Vec.new<str>()
+    if family == "nano" || family == "pico" {
+        languages.push("en")
+        languages.push("de")
+        languages.push("es")
+        languages.push("fr")
+        languages.push("hi")
+        languages.push("it")
+        languages.push("pt")
+        languages.push("ru")
+    } else if family == "mini" {
+        languages.push("da")
+        languages.push("de")
+        languages.push("en")
+        languages.push("es")
+        languages.push("fi")
+        languages.push("fr")
+        languages.push("hi")
+        languages.push("it")
+        languages.push("ja")
+        languages.push("ko")
+        languages.push("nl")
+        languages.push("pt")
+        languages.push("ru")
+        languages.push("sv")
+        languages.push("sw")
+        languages.push("tr")
+    } else {
+        fail .InvalidConfiguration { detail: "unknown Kitten TTS 2 family" }
+    }
+    if !profile_has_language(languages.view_of(), language) {
+        fail .UnsupportedLanguage { language: language.clone() }
+    }
+    let version = if family == "mini" { "v2".clone() } else { "v1".clone() }
+    KittenProfile {
+        id: "kitten-tts2-${family}"
+        family: family.clone()
+        phonemizer_version: version
+        vocab_size: kitten_tts2_vocab_v1_size()
+        frame_prefix_id: 0u64
+        frame_suffix_ids: kitten_frame_suffix()
+        languages
+    }
+}
+
+fn kitten_fold_v1(input: str) -> str {
+    let result = input.clone()
+    result = result.replace("\u{032A}", "").replace("\u{0329}", "")
+    result = result.replace("\u{030D}", "").replace("\u{032F}", "")
+    result = result.replace("\u{026D}", "l").replace("\u{026B}", "l")
+    result = result.replace("\u{0275}", "ø").replace("\u{03B5}", "ɛ")
+    result = result.replace("\u{0005}", "").replace("\u{0006}", "")
+    result = result.replace("\u{0007}", "").replace("\u{0008}", "")
+    result = result.replace("{", "").replace("}", "")
+    result = result.replace("[", "").replace("]", "")
+    result = result.replace("¿", "").replace("¡", "")
+    result = result.replace("\u{202F}", " ")
+    result
+}
+
+fn kitten_fold_v2(input: str) -> str {
+    let result = kitten_fold_v1(input)
+    result = result.replace("\u{2009}", " ").replace("\t", " ")
+    result = result.replace("«", "").replace("»", "")
+    result = result.replace("‘", "").replace("’", "").replace("'", "")
+    result = result.replace("~", "").replace("·", "").replace("#", "")
+    result = result.replace("g", "ɡ")
+    result
+}
+
+fn kitten_vocab_lookup(vocab: [(str, u64)], symbol: str) -> Option<u64> {
+    for i in 0..vocab.len() {
+        if vocab[i].0 == symbol { return .Some(vocab[i].1) }
+    }
+    .None
+}
+
+fn kitten_contains(list: [str], symbol: str) -> bool {
+    for i in 0..list.len() {
+        if list[i] == symbol { return true }
+    }
+    false
+}
+
+fn kitten_encode_chars(text: str, vocab: [(str, u64)], profile: str)
+    -> (str, Vec<u64>, Vec<str>, Vec<CodecDiagnostic>) {
+    let valid = std.text.Builder.new()
+    let ids: Vec<u64> = Vec.new<u64>()
+    let dropped: Vec<str> = Vec.new<str>()
+    let diagnostics: Vec<CodecDiagnostic> = Vec.new<CodecDiagnostic>()
+    let at = 0u64
+    while at < text.len() {
+        let decoded = std.text.decode_char(text, at)
+        let cp: u32 = decoded.c
+        let builder = std.text.Builder.new()
+        let _ = builder.push_scalar(cp)
+        let symbol = builder.to_str()
+        let found = kitten_vocab_lookup(vocab, symbol)
+        if found is .Some(id) {
+            ids.push(id)
+            valid.push_str(symbol)
+        } else {
+            if !kitten_contains(dropped.view_of(), symbol) {
+                dropped.push(symbol.clone())
+            }
+            diagnostics.push(CodecDiagnostic {
+                profile: profile.clone()
+                kind: "dropped_symbol".clone()
+                symbol: symbol.clone()
+                message: "symbol is not in the Kitten vocabulary"
+            })
+        }
+        at += decoded.len
+    }
+    (valid.to_str(), ids, dropped, diagnostics)
+}
+
+fn kitten_frame(prefix: u64, ids: Vec<u64>, suffix: [u64]) -> Vec<u64> {
+    let framed: Vec<u64> = Vec.with_capacity(ids.len() + suffix.len() + 1u64)
+    framed.push(prefix)
+    for i in 0..ids.len() { framed.push(ids[i]) }
+    for i in 0..suffix.len() { framed.push(suffix[i]) }
+    framed
+}
+
+/// Kitten v0.8 preserves the reference duplicate-symbol mapping (last upstream
+/// index) and `(0, *ids, 10, 0)` framing. Unknown symbols are dropped from IDs
+/// and reported in diagnostics.
+pub fn encode_kitten_v08(symbols: str) -> EncodedResult {
+    let vocab = kitten_v08_vocab()
+    let encoded = kitten_encode_chars(symbols, vocab.view_of(), "kitten-v0.8")
+    let valid = encoded.0
+    let unframed = encoded.1
+    let dropped = encoded.2
+    let diagnostics = encoded.3
+    let framed = kitten_frame(0u64, unframed, [10u64, 0u64])
+    let sentences: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    if valid.len() > 0u64 {
+        sentences.push(EncodedSentence { text: valid.clone(), ids: framed.clone() })
+    }
+    EncodedResult {
+        profile: "kitten-v0.8"
+        symbols: valid
+        ids: framed
+        sentences
+        dropped_symbols: dropped
+        diagnostics
+    }
+}
+
+pub fn encode_kitten_tts2(symbols: str, family: str, language: str)
+    -> EncodedResult fails { Error } {
+    let profile = kitten_tts2_profile(family, language)?
+    let folded = if profile.phonemizer_version == "v2" {
+        kitten_fold_v2(symbols)
+    } else {
+        kitten_fold_v1(symbols)
+    }
+    let vocab = if profile.phonemizer_version == "v2" {
+        kitten_tts2_vocab_v2()
+    } else {
+        kitten_tts2_vocab_v1()
+    }
+    let encoded = kitten_encode_chars(folded, vocab.view_of(), profile.id)
+    let valid = encoded.0
+    let unframed = encoded.1
+    let dropped = encoded.2
+    let diagnostics = encoded.3
+    let framed = kitten_frame(profile.frame_prefix_id, unframed, profile.frame_suffix_ids.view_of())
+    let sentences: Vec<EncodedSentence> = Vec.new<EncodedSentence>()
+    if valid.len() > 0u64 {
+        sentences.push(EncodedSentence { text: valid.clone(), ids: framed.clone() })
+    }
+    EncodedResult {
+        profile: profile.id
+        symbols: valid
+        ids: framed
+        sentences
+        dropped_symbols: dropped
+        diagnostics
+    }
+}

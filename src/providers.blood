@@ -1,0 +1,141 @@
+namespace bloodg2p
+
+@derive(Copy, Eq, Show)
+pub enum EspeakMode {
+    Cli
+    Ffi
+}
+
+@derive(Eq, Show)
+pub struct EspeakResult {
+    pub phonemes: str
+    pub source: str
+    pub version: str
+    pub voice: str
+    pub trace: Vec<str>
+}
+
+@derive(Eq, Show)
+pub struct EspeakDiagnostics {
+    pub mode: EspeakMode
+    pub executable: str
+    pub version: str
+    pub closed: bool
+    pub thread_safe: bool
+}
+
+/// Optional eSpeak NG provider with explicit lifecycle and version identity.
+/// The CLI backend spawns an independent process per call and is therefore
+/// safe for concurrent calls; the native FFI mode is not linked in this build.
+pub struct EspeakProvider {
+    pub mode: EspeakMode
+    pub executable: str
+    pub version: str
+    pub closed: bool
+    pub thread_safe: bool
+}
+
+pub fn EspeakProvider.open_cli(move executable: str) -> EspeakProvider
+    needs { std.sys.Process } fails { Error } {
+    let cmd = std.sys.command(executable.clone())
+    std.sys.arg(mut cmd, "--version")
+    let out = std.sys.Process.run(cmd) catch {
+        _ => fail .UnavailableBackend { name: "espeak-ng CLI could not be started" }
+    }
+    let version = out.stdout.trim().clone()
+    if version.is_empty() {
+        fail .UnavailableBackend { name: "espeak-ng returned no version" }
+    }
+    EspeakProvider {
+        mode: .Cli
+        executable
+        version
+        closed: false
+        thread_safe: true
+    }
+}
+
+pub fn EspeakProvider.open_ffi() -> EspeakProvider fails { Error } {
+    fail .UnavailableBackend { name: "espeak-ng native FFI is not linked in this build" }
+}
+
+pub fn EspeakProvider.open(mode: EspeakMode, move executable: str) -> EspeakProvider
+    needs { std.sys.Process } fails { Error } {
+    match mode {
+        EspeakMode.Cli => EspeakProvider.open_cli(move executable)?
+        EspeakMode.Ffi => EspeakProvider.open_ffi()?
+    }
+}
+
+pub fn EspeakProvider.close(mut provider: EspeakProvider) {
+    provider.closed = true
+}
+
+pub fn EspeakProvider.is_closed(provider: EspeakProvider) -> bool {
+    provider.closed
+}
+
+pub fn EspeakProvider.diagnostics(provider: EspeakProvider) -> EspeakDiagnostics {
+    EspeakDiagnostics {
+        mode: provider.mode
+        executable: provider.executable.clone()
+        version: provider.version.clone()
+        closed: provider.closed
+        thread_safe: provider.thread_safe
+    }
+}
+
+pub fn EspeakProvider.phonemize(provider: EspeakProvider, text: str, voice: str)
+    -> EspeakResult needs { std.sys.Process } fails { Error } {
+    if provider.closed {
+        fail .UnavailableBackend { name: "espeak-ng provider is closed" }
+    }
+    if provider.mode != .Cli {
+        fail .UnavailableBackend { name: "espeak-ng native FFI is not linked in this build" }
+    }
+    let cmd = std.sys.command(provider.executable.clone())
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "--ipa")
+    std.sys.arg(mut cmd, "-v")
+    std.sys.arg(mut cmd, voice)
+    std.sys.arg(mut cmd, text)
+    let out = std.sys.Process.run(cmd) catch {
+        _ => fail .UnavailableBackend { name: "espeak-ng CLI phonemization failed" }
+    }
+    let trace: Vec<str> = Vec.new<str>()
+    trace.push("espeak-ng CLI invocation")
+    EspeakResult {
+        phonemes: out.stdout.trim().clone()
+        source: "provider:espeak-cli".clone()
+        version: provider.version.clone()
+        voice: voice.clone()
+        trace
+    }
+}
+
+/// Explicit fallback policy: a provider failure uses the supplied fallback
+/// symbols only when requested, and records the diagnostic trace.
+pub fn EspeakProvider.phonemize_with_fallback(provider: EspeakProvider, text: str,
+    voice: str, fallback: Option<str>) -> EspeakResult needs { std.sys.Process } fails { Error } {
+    let result = try {
+        provider.phonemize(text, voice)?
+    } catch {
+        e => {
+            if fallback is .Some(symbols) {
+                let trace: Vec<str> = Vec.new<str>()
+                trace.push("provider failed: ${e.message()}")
+                trace.push("explicit fallback selected")
+                EspeakResult {
+                    phonemes: symbols.clone()
+                    source: "fallback".clone()
+                    version: provider.version.clone()
+                    voice: voice.clone()
+                    trace
+                }
+            } else {
+                fail e
+            }
+        }
+    }
+    result
+}
