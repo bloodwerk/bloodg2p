@@ -1,6 +1,6 @@
 # Test report
 
-Environment: Blood `0.0.28` (`#de7e0ab5`, store vintage `#b6a0044a`), Linux
+Environment: Blood `0.0.30` (`#b47e811c`, store vintage `#0a10e4f8`), Linux
 x86_64 (WSL2), local `espeak-ng` 1.52.0.1 optional provider, installed
 `en-us:lexhint` asset `g2lex-en-us-lexhint.g2lex` (2026.09.12) kept outside the
 repository.

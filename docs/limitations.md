@@ -2,7 +2,7 @@
 
 ## Toolchain and platform
 
-- Developed against Blood `0.0.28` on Linux x86_64. WASM is verified by build
+- Developed against Blood `0.0.30` on Linux x86_64. WASM is verified by build
   and a byte-backed native probe; cross-platform runtime behavior beyond this is
   not claimed.
 - `std.crypto.sha256` is used for G2Lex section verification; the compiler marks

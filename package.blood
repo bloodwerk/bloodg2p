@@ -1,6 +1,6 @@
 Package {
     name: "bloodg2p"
     version: "0.1.0"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     ffi: Ffi { symbols: ["bg2p_abi_version", "bg2p_engine_new", "bg2p_engine_free", "bg2p_phonemize", "bg2p_last_error_message", "bg2p_analyze_json"] }
 }

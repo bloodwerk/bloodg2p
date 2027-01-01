@@ -6,7 +6,7 @@ bindings and WASM portability path.
 
 ## Quick start
 
-Requirements: Blood `0.0.28` and (for C/Python checks) a C compiler and Python 3.
+Requirements: Blood `0.0.30` and (for C/Python checks) a C compiler and Python 3.
 The library itself has no mandatory external runtime for dictionary/rule
 operation.
 

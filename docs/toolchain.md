@@ -2,10 +2,10 @@
 
 ## Identified toolchain
 
-- Compiler: `blood 0.0.28 (#de7e0ab5, store vintage #b6a0044a)`
-- Installed executable: `/nix/store/z1hnvrwq4icniv7gmzs553ghcxqxq25q-blood-0.0.28/bin/blood`
+- Compiler: `blood 0.0.30 (#b47e811c, store vintage #0a10e4f8)`
+- Installed executable: `/nix/store/hl0b3fc12knkypbpvag7ixm0i98kd3qa-blood-0.0.30/bin/blood`
 - Local source tree available at `/home/nahrstaedt/src/blood` (workspace, not a Git checkout; no commit SHA available).
-- Project language package: Blood, version pinned to `0.0.28` in `package.blood`.
+- Project language package: Blood, version pinned to `0.0.30` in `package.blood`.
 - Build/check/test commands: `blood check`, `blood lint`, `blood test`, `blood build ENTRY -o OUT`.
 - The package itself is MIT licensed. Reference repositories are Apache-2.0.
 
